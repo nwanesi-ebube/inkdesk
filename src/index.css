@@ -1,0 +1,165 @@
+@import "@fontsource/atkinson-hyperlegible/400.css";
+@import "@fontsource/atkinson-hyperlegible/400-italic.css";
+@import "@fontsource/atkinson-hyperlegible/700.css";
+@import "@fontsource/atkinson-hyperlegible/700-italic.css";
+@import "katex/dist/katex.min.css";
+@import "mathlive/fonts.css";
+@import "mathlive/static.css";
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ink-desk: #E8ECF2;
+  --ink-surface: #FFFFFF;
+  --ink-surface-muted: #F3F5F9;
+  --ink-text: #17233F;
+  --ink-text-muted: #52607A;
+  --ink-border: #D5DCE6;
+  --ink-accent: #2253C8;
+  --ink-danger: #C22F2F;
+  --ink-highlight: #FFE14D;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Atkinson Hyperlegible", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  color: var(--ink-text);
+  background-color: var(--ink-desk);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink-accent);
+  outline-offset: 2px;
+}
+
+/* TipTap rich text & tables inside page-unit canvas text boxes */
+.inkdesk-tiptap .ProseMirror {
+  outline: none;
+  min-height: 1.4em;
+  line-height: var(--ink-line-height, 1.4);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.inkdesk-tiptap .ProseMirror p,
+.inkdesk-tiptap .ProseMirror h1,
+.inkdesk-tiptap .ProseMirror h2,
+.inkdesk-tiptap .ProseMirror h3,
+.inkdesk-tiptap .ProseMirror ul,
+.inkdesk-tiptap .ProseMirror ol,
+.inkdesk-tiptap .ProseMirror blockquote {
+  margin-top: 0;
+  margin-bottom: var(--ink-para-spacing, 6px);
+}
+
+.inkdesk-tiptap .ProseMirror > *:last-child {
+  margin-bottom: 0;
+}
+
+.inkdesk-tiptap .ProseMirror h1 {
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.inkdesk-tiptap .ProseMirror h2 {
+  font-size: 1.3em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.inkdesk-tiptap .ProseMirror h3 {
+  font-size: 1.12em;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.inkdesk-tiptap .ProseMirror ul {
+  list-style-type: disc;
+  padding-inline-start: 1.4em;
+}
+
+.inkdesk-tiptap .ProseMirror ol {
+  list-style-type: decimal;
+  padding-inline-start: 1.5em;
+}
+
+.inkdesk-tiptap .ProseMirror li > p {
+  margin-bottom: 2px;
+}
+
+.inkdesk-tiptap .ProseMirror a {
+  color: #2253C8;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.inkdesk-tiptap .ProseMirror mark {
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.inkdesk-tiptap .ProseMirror table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  margin: 6px 0;
+  overflow: hidden;
+}
+
+.inkdesk-tiptap .ProseMirror td,
+.inkdesk-tiptap .ProseMirror th {
+  min-width: 28px;
+  border: 1px solid rgba(100, 116, 139, 0.55);
+  padding: 4px 7px;
+  vertical-align: top;
+  position: relative;
+}
+
+.inkdesk-tiptap .ProseMirror th {
+  font-weight: 700;
+  background-color: rgba(148, 163, 184, 0.16);
+}
+
+.inkdesk-tiptap .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(34, 83, 200, 0.14);
+  pointer-events: none;
+}
+
+.inkdesk-tiptap .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  color: rgba(100, 116, 139, 0.7);
+  pointer-events: none;
+  height: 0;
+}
+
+math-field {
+  font-family: "KaTeX_Main", "Times New Roman", serif;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

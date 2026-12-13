@@ -1,0 +1,6 @@
+{
+  "name": "Inkdesk",
+  "description": "A digital notebook and virtual teaching workspace for handwriting, typed notes, and lessons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

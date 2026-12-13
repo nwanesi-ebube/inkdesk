@@ -1,0 +1,2499 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MAX_ZOOM, MIN_ZOOM, UNITS_PER_CM, UNITS_PER_MM } from '../../constants/app';
+import type {
+  ActiveCanvasTool,
+  BookmarkElement,
+  CompassState,
+  ConnectorEndpointAnchor,
+  EquationElement,
+  EraserMode,
+  EraserTarget,
+  FingerAction,
+  Page,
+  PageBreakElement,
+  PageElement,
+  PageViewportState,
+  PenToolKind,
+  Point2D,
+  ProtractorState,
+  RulerState,
+  SelectionMode,
+  ShapeElement,
+  ShapeKind,
+  StrokeElement,
+  StrokeInputType,
+  StrokePoint,
+  TextElement,
+} from '../../types/inkdesk';
+import { applyEraserSegment } from '../ink/eraserEngine';
+import {
+  buildStrokeElement,
+  drawPaperBackground,
+  getPageDimensions,
+  isDarkColour,
+  renderPageElementsVisible,
+  renderSingleStroke,
+  type VisiblePageBounds,
+} from '../ink/inkRenderer';
+import {
+  type AlignmentGuideLine,
+  type BoundingBox,
+  computeAlignmentGuides,
+  expandSelectionWithGroups,
+  getElementsBounds,
+  hitTestElement,
+  moveElementsByDelta,
+  rotateElementsAroundCenter,
+  scaleElementsFromBounds,
+  selectByLasso,
+  selectByRect,
+  snapValueToGrid,
+} from '../shapes/selectionEngine';
+import {
+  buildShapeElement,
+  findNearestShapePort,
+  getShapePorts,
+  renderShapeElement,
+} from '../shapes/shapeEngine';
+import { recognizeStrokeAsShape } from '../shapes/shapeRecognition';
+import { BookmarkItem, PageBreakItem } from '../insert/BookmarkPageBreakItem';
+import { EquationItem } from '../text/EquationItem';
+import { type ActiveTextBoxHandle, TextBoxItem } from '../text/TextBoxItem';
+import { InstrumentsOverlay, snapPointToRuler } from './InstrumentsOverlay';
+
+export interface PageCanvasFitMetrics {
+  fitPageZoom: number;
+  fitWidthZoom: number;
+  fitContentZoom: number;
+}
+
+interface PageCanvasProps {
+  page: Page;
+  elements: PageElement[];
+  activeTool: ActiveCanvasTool;
+  penStyle: Exclude<PenToolKind, 'highlighter'>;
+  penColour: string;
+  penWidth: number;
+  penOpacity: number;
+  penPressureSensitivity: number;
+  penSmoothing: number;
+  highlighterColour: string;
+  highlighterWidth: number;
+  highlighterOpacity: number;
+  eraserMode: EraserMode;
+  eraserSize: number;
+  eraserTarget: EraserTarget;
+  selectionMode: SelectionMode;
+  selectedIds: string[];
+  activeShapeKind: ShapeKind;
+  shapeStrokeColour: string;
+  shapeFillColour: string;
+  shapeStrokeWidth: number;
+  shapeOpacity: number;
+  snapToGrid: boolean;
+  alignmentGuides: boolean;
+  shapeRecognition: boolean;
+  ruler: RulerState;
+  protractor: ProtractorState;
+  compass: CompassState;
+  fingerAction: FingerAction;
+  penOnlyMode: boolean;
+  viewport: PageViewportState;
+  isReadOnly: boolean;
+  onSelectIds: (ids: string[]) => void;
+  onRulerChange: (next: RulerState) => void;
+  onProtractorChange: (next: ProtractorState) => void;
+  onCompassChange: (next: CompassState) => void;
+  onCommitStroke: (stroke: StrokeElement) => void;
+  onCommitShape: (shape: ShapeElement) => void;
+  onCommitElements: (added: PageElement[], label: string) => void;
+  onCommitRecognizedShape: (rawStroke: StrokeElement, shape: ShapeElement) => void;
+  onUpdateElements: (removed: PageElement[], added: PageElement[], label: string) => void;
+  onCommitErase: (removed: PageElement[], added: StrokeElement[]) => void;
+  onViewportChange: (pageId: string, viewport: Partial<PageViewportState>) => void;
+  onFitMetricsChange?: (metrics: PageCanvasFitMetrics) => void;
+  fitContentSignal?: number;
+  editingTextId: string | null;
+  findQuery?: string;
+  jumpToYSignal?: { y: number; key: number } | null;
+  onStartTextEdit: (id: string | null) => void;
+  onCreateTextBoxAt: (pt: Point2D) => void;
+  onCommitTextContent: (
+    elementId: string,
+    nextJson: Record<string, unknown>,
+    nextPlainText: string,
+    label?: string,
+  ) => void;
+  onEditEquation: (el: EquationElement) => void;
+  onDeleteObjectElement: (el: PageElement) => void;
+  onRegisterTextHandle: (id: string, handle: ActiveTextBoxHandle | null) => void;
+  onEditorSelectionChange: (id: string) => void;
+  onRequestUndo: () => void;
+  onRequestRedo: () => void;
+}
+
+interface VisibleRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+type TransformKind = 'move' | 'rotate' | ResizeHandle;
+
+const GRID_SNAP_UNITS = Math.round(5 * UNITS_PER_MM * 100) / 100;
+const LASER_TRAIL_MS = 850;
+
+export const PageCanvas: React.FC<PageCanvasProps> = ({
+  page,
+  elements,
+  activeTool,
+  penStyle,
+  penColour,
+  penWidth,
+  penOpacity,
+  penPressureSensitivity,
+  penSmoothing,
+  highlighterColour,
+  highlighterWidth,
+  highlighterOpacity,
+  eraserMode,
+  eraserSize,
+  eraserTarget,
+  selectionMode,
+  selectedIds,
+  activeShapeKind,
+  shapeStrokeColour,
+  shapeFillColour,
+  shapeStrokeWidth,
+  shapeOpacity,
+  snapToGrid,
+  alignmentGuides,
+  shapeRecognition,
+  ruler,
+  protractor,
+  compass,
+  fingerAction,
+  penOnlyMode,
+  viewport,
+  isReadOnly,
+  onSelectIds,
+  onRulerChange,
+  onProtractorChange,
+  onCompassChange,
+  onCommitStroke,
+  onCommitShape,
+  onCommitElements,
+  onCommitRecognizedShape,
+  onUpdateElements,
+  onCommitErase,
+  onViewportChange,
+  onFitMetricsChange,
+  fitContentSignal = 0,
+  editingTextId,
+  findQuery,
+  jumpToYSignal,
+  onStartTextEdit,
+  onCreateTextBoxAt,
+  onCommitTextContent,
+  onEditEquation,
+  onDeleteObjectElement,
+  onRegisterTextHandle,
+  onEditorSelectionChange,
+  onRequestUndo,
+  onRequestRedo,
+}) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const paperCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const highlighterCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eraserCursorRef = useRef<HTMLDivElement | null>(null);
+  const rulerReadoutRef = useRef<HTMLDivElement | null>(null);
+
+  const dims = useMemo(() => getPageDimensions(page, elements), [page, elements]);
+  const zoom = viewport.zoom || 1;
+  const displayWidth = Math.round(dims.width * zoom);
+  const displayHeight = Math.round(dims.height * zoom);
+  const darkPaper = useMemo(
+    () => isDarkColour(page.paper.colour || '#FFFFFF'),
+    [page.paper.colour],
+  );
+  const isTransparentPaper = page.paper.colour === 'transparent';
+
+  // Visible sub-rectangle state (kept in ref for zero-lag canvas redraws)
+  const visRectRef = useRef<VisibleRect>({ left: 0, top: 0, width: 800, height: 600 });
+
+  // Active gesture refs (no React re-render on pointermove)
+  const gestureModeRef = useRef<
+    'none' | 'draw' | 'erase' | 'pan' | 'pinch' | 'select' | 'transform' | 'shape' | 'pointer' | 'laser'
+  >('none');
+  const activePointerIdRef = useRef<number | null>(null);
+  const activeInputTypeRef = useRef<StrokeInputType>('mouse');
+  const activeStrokeToolRef = useRef<PenToolKind>('ballpoint');
+  const activePointsRef = useRef<StrokePoint[]>([]);
+  const lastErasePtRef = useRef<Point2D | null>(null);
+  const workingElementsRef = useRef<PageElement[]>(elements);
+  const baselineElementsRef = useRef<PageElement[]>(elements);
+  const eraseDirtyRef = useRef(false);
+
+  // Ruler snap state per stroke
+  const rulerEdgeLockRef = useRef<'top' | 'bottom' | null>(null);
+  const rulerStartCmRef = useRef<number | null>(null);
+  const rulerStartPtRef = useRef<Point2D | null>(null);
+
+  // Hold-still shape recognition state
+  const stillTimerRef = useRef<number | null>(null);
+  const stillAnchorRef = useRef<Point2D | null>(null);
+  const recognizedShapeRef = useRef<ShapeElement | null>(null);
+
+  // Marquee / Lasso selection state
+  const selectPointsRef = useRef<Point2D[]>([]);
+  const selectModeRef = useRef<SelectionMode>('lasso');
+  const selectShiftRef = useRef(false);
+
+  // Transform state (move, resize, rotate)
+  const transformStateRef = useRef<{
+    kind: TransformKind;
+    startPt: Point2D;
+    originBounds: BoundingBox;
+    targetOriginals: PageElement[];
+    targetIdsSet: Set<string>;
+    startAngleRad: number;
+    dirty: boolean;
+  } | null>(null);
+  const [liveGuides, setLiveGuides] = useState<AlignmentGuideLine[]>([]);
+  const [liveSelBounds, setLiveSelBounds] = useState<BoundingBox | null>(null);
+
+  // Shape drawing state
+  const shapeDraftRef = useRef<{
+    kind: ShapeKind;
+    start: Point2D;
+    end: Point2D;
+    startAnchor: ConnectorEndpointAnchor | null;
+    endAnchor: ConnectorEndpointAnchor | null;
+    hoveredPortPoint: Point2D | null;
+  } | null>(null);
+  const freeformPointsRef = useRef<Point2D[]>([]);
+  const freeformHoverPtRef = useRef<Point2D | null>(null);
+
+  // Pointer & Laser transient overlay state
+  const pointerSpotRef = useRef<Point2D | null>(null);
+  const laserTrailRef = useRef<{ x: number; y: number; time: number }[]>([]);
+  const laserRafRef = useRef<number | null>(null);
+
+  // Panning / Spacebar state
+  const [spacePressed, setSpacePressed] = useState(false);
+  const spacePressedRef = useRef(false);
+  const panStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
+
+  // Two-finger pinch/pan tracking
+  const activeTouchesRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    lastDist: number;
+    lastMidX: number;
+    lastMidY: number;
+    currentZoom: number;
+  } | null>(null);
+
+  const staticRafRef = useRef<number | null>(null);
+  const liveRafRef = useRef<number | null>(null);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedElements = useMemo(
+    () => elements.filter((e) => selectedSet.has(e.id)),
+    [elements, selectedSet],
+  );
+  const selectionBounds = useMemo(
+    () => liveSelBounds ?? getElementsBounds(selectedElements),
+    [liveSelBounds, selectedElements],
+  );
+
+  // Sync workingElements when not in the middle of erase or transform
+  useEffect(() => {
+    if (gestureModeRef.current !== 'erase' && gestureModeRef.current !== 'transform') {
+      workingElementsRef.current = elements;
+      baselineElementsRef.current = elements;
+    }
+  }, [elements]);
+
+  // Clear freeform in progress when switching tool/shape
+  useEffect(() => {
+    if (activeTool !== 'shape' || activeShapeKind !== 'freeform') {
+      freeformPointsRef.current = [];
+      freeformHoverPtRef.current = null;
+    }
+  }, [activeShapeKind, activeTool]);
+
+  // Spacebar temporary hand-pan tool
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.tagName === 'INPUT' ||
+          target?.tagName === 'TEXTAREA' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        if (!spacePressedRef.current) {
+          spacePressedRef.current = true;
+          setSpacePressed(true);
+        }
+      }
+      if (e.key === 'Escape' && freeformPointsRef.current.length > 0) {
+        freeformPointsRef.current = [];
+        freeformHoverPtRef.current = null;
+        const live = liveCanvasRef.current;
+        if (live) live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      }
+    };
+    const onBlur = () => {
+      spacePressedRef.current = false;
+      setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Restore scroll position when switching pages
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollLeft = viewport.scrollLeft;
+    el.scrollTop = viewport.scrollTop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page.id]);
+
+  // Smooth jump to bookmark vertical position
+  useEffect(() => {
+    if (!jumpToYSignal || !scrollRef.current) return;
+    const targetTop = Math.max(0, Math.round(jumpToYSignal.y * zoom - 48));
+    scrollRef.current.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }, [jumpToYSignal, zoom]);
+
+  // Report fitPage, fitWidth, and fitContent zoom metrics to parent
+  const updateFitMetrics = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !onFitMetricsChange) return;
+    const availW = Math.max(120, scroller.clientWidth - 48);
+    const availH = Math.max(120, scroller.clientHeight - 48);
+    const fitWidthZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, Math.round((availW / dims.width) * 100) / 100),
+    );
+    const fitPageZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(
+        MAX_ZOOM,
+        Math.round(Math.min(availW / dims.width, availH / dims.height) * 100) / 100,
+      ),
+    );
+    const contentBounds = getElementsBounds(elements);
+    const fitContentZoom = contentBounds
+      ? Math.max(
+          MIN_ZOOM,
+          Math.min(
+            MAX_ZOOM,
+            Math.round(
+              Math.min(
+                availW / Math.max(60, contentBounds.width + 64),
+                availH / Math.max(60, contentBounds.height + 64),
+              ) * 100,
+            ) / 100,
+          ),
+        )
+      : fitPageZoom;
+    onFitMetricsChange({ fitPageZoom, fitWidthZoom, fitContentZoom });
+  }, [dims.height, dims.width, elements, onFitMetricsChange]);
+
+  // Triggered when user clicks "Fit content" in View menu
+  useEffect(() => {
+    if (!fitContentSignal) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const availW = Math.max(120, scroller.clientWidth - 48);
+    const availH = Math.max(120, scroller.clientHeight - 48);
+    const bounds = getElementsBounds(elements);
+    if (!bounds) {
+      const targetZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(
+          MAX_ZOOM,
+          Math.round(Math.min(availW / dims.width, availH / dims.height) * 100) / 100,
+        ),
+      );
+      onViewportChange(page.id, { zoom: targetZoom, scrollLeft: 0, scrollTop: 0 });
+      scroller.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+      return;
+    }
+    const targetZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(
+        MAX_ZOOM,
+        Math.round(
+          Math.min(
+            availW / Math.max(60, bounds.width + 64),
+            availH / Math.max(60, bounds.height + 64),
+          ) * 100,
+        ) / 100,
+      ),
+    );
+    const centerX = bounds.x + bounds.width / 2;
+    const centerY = bounds.y + bounds.height / 2;
+    const targetScrollLeft = Math.max(0, Math.round(centerX * targetZoom - scroller.clientWidth / 2 + 24));
+    const targetScrollTop = Math.max(0, Math.round(centerY * targetZoom - scroller.clientHeight / 2 + 24));
+    onViewportChange(page.id, {
+      zoom: targetZoom,
+      scrollLeft: targetScrollLeft,
+      scrollTop: targetScrollTop,
+    });
+    requestAnimationFrame(() => {
+      scroller.scrollTo({ left: targetScrollLeft, top: targetScrollTop });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitContentSignal]);
+
+  const computeVisibleRect = useCallback((): VisibleRect => {
+    const scroller = scrollRef.current;
+    const wrapper = pageWrapperRef.current;
+    if (!scroller || !wrapper) {
+      return { left: 0, top: 0, width: displayWidth, height: displayHeight };
+    }
+    const sRect = scroller.getBoundingClientRect();
+    const wRect = wrapper.getBoundingClientRect();
+    const overscan = 32;
+
+    const rawLeft = Math.max(0, Math.floor(sRect.left - wRect.left - overscan));
+    const rawTop = Math.max(0, Math.floor(sRect.top - wRect.top - overscan));
+    const rawRight = Math.min(displayWidth, Math.ceil(sRect.right - wRect.left + overscan));
+    const rawBottom = Math.min(displayHeight, Math.ceil(sRect.bottom - wRect.top + overscan));
+
+    return {
+      left: rawLeft,
+      top: rawTop,
+      width: Math.max(1, rawRight - rawLeft),
+      height: Math.max(1, rawBottom - rawTop),
+    };
+  }, [displayHeight, displayWidth]);
+
+  // Draw 3-layer static stack: Paper -> (DOM objects in between) -> Highlighter blend -> Ink & Shapes
+  const redrawStaticImmediate = useCallback(() => {
+    staticRafRef.current = null;
+    const paperCanvas = paperCanvasRef.current;
+    const highlighterCanvas = highlighterCanvasRef.current;
+    const staticCanvas = staticCanvasRef.current;
+    const liveCanvas = liveCanvasRef.current;
+    if (!paperCanvas || !highlighterCanvas || !staticCanvas || !liveCanvas) return;
+
+    const vr = computeVisibleRect();
+    visRectRef.current = vr;
+
+    const dpr = window.devicePixelRatio || 1;
+    const pixelW = Math.max(1, Math.round(vr.width * dpr));
+    const pixelH = Math.max(1, Math.round(vr.height * dpr));
+
+    const syncBox = (c: HTMLCanvasElement) => {
+      c.style.left = `${vr.left}px`;
+      c.style.top = `${vr.top}px`;
+      c.style.width = `${vr.width}px`;
+      c.style.height = `${vr.height}px`;
+      if (c.width !== pixelW || c.height !== pixelH) {
+        c.width = pixelW;
+        c.height = pixelH;
+      }
+    };
+
+    syncBox(paperCanvas);
+    syncBox(highlighterCanvas);
+    syncBox(staticCanvas);
+    syncBox(liveCanvas);
+
+    const visiblePageBounds: VisiblePageBounds = {
+      minX: vr.left / zoom,
+      minY: vr.top / zoom,
+      maxX: (vr.left + vr.width) / zoom,
+      maxY: (vr.top + vr.height) / zoom,
+    };
+
+    const dprZoom = dpr * zoom;
+
+    // 1. Paper layer
+    const pCtx = paperCanvas.getContext('2d');
+    if (pCtx) {
+      pCtx.save();
+      pCtx.setTransform(1, 0, 0, 1, 0, 0);
+      pCtx.clearRect(0, 0, pixelW, pixelH);
+      pCtx.setTransform(dprZoom, 0, 0, dprZoom, -vr.left * dpr, -vr.top * dpr);
+      drawPaperBackground(pCtx, page, dims.width, dims.height, visiblePageBounds);
+      pCtx.restore();
+    }
+
+    // 2. Highlighter layer (composited over text & objects via CSS mix-blend-mode)
+    const hCtx = highlighterCanvas.getContext('2d');
+    if (hCtx) {
+      hCtx.save();
+      hCtx.setTransform(1, 0, 0, 1, 0, 0);
+      hCtx.clearRect(0, 0, pixelW, pixelH);
+      hCtx.restore();
+      renderPageElementsVisible(
+        hCtx,
+        workingElementsRef.current,
+        page,
+        visiblePageBounds,
+        pixelW,
+        pixelH,
+        dprZoom,
+        vr.left,
+        vr.top,
+        dpr,
+        'highlighter-only',
+        true,
+      );
+    }
+
+    // 3. Foreground ink & shapes layer (transparent background, sits on top of objects & highlighter)
+    const sCtx = staticCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.save();
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.clearRect(0, 0, pixelW, pixelH);
+      sCtx.restore();
+      renderPageElementsVisible(
+        sCtx,
+        workingElementsRef.current,
+        page,
+        visiblePageBounds,
+        pixelW,
+        pixelH,
+        dprZoom,
+        vr.left,
+        vr.top,
+        dpr,
+        'foreground-only',
+      );
+    }
+  }, [computeVisibleRect, dims.height, dims.width, page, zoom]);
+
+  const scheduleStaticRedraw = useCallback(() => {
+    if (staticRafRef.current === null) {
+      staticRafRef.current = requestAnimationFrame(redrawStaticImmediate);
+    }
+  }, [redrawStaticImmediate]);
+
+  useEffect(() => {
+    redrawStaticImmediate();
+  }, [redrawStaticImmediate, elements]);
+
+  // ResizeObserver + DPR monitor change listener
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+
+    updateFitMetrics();
+    const ro = new ResizeObserver(() => {
+      updateFitMetrics();
+      scheduleStaticRedraw();
+    });
+    ro.observe(scroller);
+
+    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const onDprChange = () => scheduleStaticRedraw();
+    mq.addEventListener?.('change', onDprChange);
+    window.addEventListener('resize', onDprChange);
+
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener?.('change', onDprChange);
+      window.removeEventListener('resize', onDprChange);
+    };
+  }, [scheduleStaticRedraw, updateFitMetrics]);
+
+  // Helper to construct preview ShapeElement from start/end drag
+  const buildDraftShape = useCallback(
+    (
+      kind: ShapeKind,
+      start: Point2D,
+      end: Point2D,
+      startAnchor: ConnectorEndpointAnchor | null,
+      endAnchor: ConnectorEndpointAnchor | null,
+    ): ShapeElement => {
+      const minX = Math.min(start.x, end.x);
+      const minY = Math.min(start.y, end.y);
+      const w = Math.max(1, Math.abs(end.x - start.x));
+      const h = Math.max(1, Math.abs(end.y - start.y));
+
+      if (kind === 'line' || kind === 'arrow' || kind === 'connector') {
+        return buildShapeElement({
+          pageId: page.id,
+          shapeKind: kind,
+          position: { x: minX, y: minY },
+          size: { width: w, height: h },
+          strokeColour: shapeStrokeColour,
+          fillColour: 'transparent',
+          strokeWidth: shapeStrokeWidth,
+          opacity: shapeOpacity,
+          layerOrder: 0,
+          data: {
+            x1: start.x,
+            y1: start.y,
+            x2: end.x,
+            y2: end.y,
+            startAnchor: kind === 'connector' ? startAnchor : null,
+            endAnchor: kind === 'connector' ? endAnchor : null,
+          },
+        });
+      }
+
+      if (kind === 'curve') {
+        const midX = (start.x + end.x) / 2;
+        const midY = Math.min(start.y, end.y) - Math.max(36, h * 0.55);
+        return buildShapeElement({
+          pageId: page.id,
+          shapeKind: 'curve',
+          position: { x: minX, y: Math.min(minY, midY) },
+          size: { width: w, height: Math.max(h, Math.max(start.y, end.y) - midY) },
+          strokeColour: shapeStrokeColour,
+          fillColour: 'transparent',
+          strokeWidth: shapeStrokeWidth,
+          opacity: shapeOpacity,
+          layerOrder: 0,
+          data: {
+            x1: start.x,
+            y1: start.y,
+            x2: end.x,
+            y2: end.y,
+            cx: midX,
+            cy: midY,
+          },
+        });
+      }
+
+      let fx = minX;
+      let fy = minY;
+      let fw = w;
+      let fh = h;
+      if (kind === 'square' || kind === 'circle') {
+        const side = Math.max(w, h);
+        fx = end.x >= start.x ? start.x : start.x - side;
+        fy = end.y >= start.y ? start.y : start.y - side;
+        fw = side;
+        fh = side;
+      }
+
+      return buildShapeElement({
+        pageId: page.id,
+        shapeKind: kind,
+        position: { x: fx, y: fy },
+        size: { width: fw, height: fh },
+        strokeColour: shapeStrokeColour,
+        fillColour: shapeFillColour,
+        strokeWidth: shapeStrokeWidth,
+        opacity: shapeOpacity,
+        layerOrder: 0,
+      });
+    },
+    [page.id, shapeFillColour, shapeOpacity, shapeStrokeColour, shapeStrokeWidth],
+  );
+
+  // Live overlay rendering via requestAnimationFrame (strokes, shapes, selection marquee, laser, pointer)
+  const drawLiveImmediate = useCallback(() => {
+    liveRafRef.current = null;
+    const live = liveCanvasRef.current;
+    if (!live) return;
+    const ctx = live.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, live.width, live.height);
+
+    const vr = visRectRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+
+    // 1. Live stroke or recognized preview shape
+    if (gestureModeRef.current === 'draw') {
+      if (recognizedShapeRef.current) {
+        renderShapeElement(ctx, recognizedShapeRef.current);
+      } else if (activePointsRef.current.length > 0) {
+        const tool = activeStrokeToolRef.current;
+        const isHl = tool === 'highlighter';
+        renderSingleStroke(
+          ctx,
+          {
+            tool,
+            colour: isHl ? highlighterColour : penColour,
+            width: isHl ? highlighterWidth : penWidth,
+            opacity: isHl ? 1 : penOpacity,
+            points: activePointsRef.current,
+            smoothing: penSmoothing,
+            pressureSensitivity: penPressureSensitivity,
+            inputType: activeInputTypeRef.current,
+          },
+          isHl ? { overrideAlpha: 1 } : undefined,
+        );
+      }
+    }
+
+    // 2. Live shape creation preview
+    if (gestureModeRef.current === 'shape' && shapeDraftRef.current) {
+      const sd = shapeDraftRef.current;
+      // Show connector ports on nearby shapes when drawing connectors
+      if (sd.kind === 'connector') {
+        for (const el of elements) {
+          if (el.type !== 'shape') continue;
+          if (el.shapeKind === 'connector' || el.shapeKind === 'line' || el.shapeKind === 'arrow') {
+            continue;
+          }
+          const ports = getShapePorts(el);
+          ctx.save();
+          ctx.fillStyle = '#2253C8';
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.2 / zoom;
+          for (const pt of Object.values(ports)) {
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 4 / zoom, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        if (sd.hoveredPortPoint) {
+          ctx.save();
+          ctx.strokeStyle = '#16A34A';
+          ctx.lineWidth = 2 / zoom;
+          ctx.beginPath();
+          ctx.arc(sd.hoveredPortPoint.x, sd.hoveredPortPoint.y, 8 / zoom, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      const previewShape = buildDraftShape(
+        sd.kind,
+        sd.start,
+        sd.end,
+        sd.startAnchor,
+        sd.endAnchor,
+      );
+      renderShapeElement(ctx, previewShape);
+    }
+
+    // 3. Freeform polygon in progress
+    if (freeformPointsRef.current.length > 0) {
+      const fpts = freeformPointsRef.current;
+      ctx.save();
+      ctx.strokeStyle = shapeStrokeColour;
+      ctx.lineWidth = shapeStrokeWidth;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(fpts[0].x, fpts[0].y);
+      for (let i = 1; i < fpts.length; i++) {
+        ctx.lineTo(fpts[i].x, fpts[i].y);
+      }
+      if (freeformHoverPtRef.current) {
+        ctx.lineTo(freeformHoverPtRef.current.x, freeformHoverPtRef.current.y);
+      }
+      ctx.stroke();
+      for (let i = 0; i < fpts.length; i++) {
+        ctx.fillStyle = i === 0 ? '#16A34A' : '#2253C8';
+        ctx.beginPath();
+        ctx.arc(fpts[i].x, fpts[i].y, (i === 0 ? 5.5 : 3.5) / zoom, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Marquee / Lasso selection outline
+    if (gestureModeRef.current === 'select' && selectPointsRef.current.length > 0) {
+      const spts = selectPointsRef.current;
+      ctx.save();
+      ctx.strokeStyle = '#2253C8';
+      ctx.fillStyle = 'rgba(34, 83, 200, 0.1)';
+      ctx.lineWidth = 1.6 / zoom;
+      ctx.setLineDash([5 / zoom, 4 / zoom]);
+
+      if (selectModeRef.current === 'lasso') {
+        ctx.beginPath();
+        ctx.moveTo(spts[0].x, spts[0].y);
+        for (let i = 1; i < spts.length; i++) {
+          ctx.lineTo(spts[i].x, spts[i].y);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (spts.length >= 2) {
+        const a = spts[0];
+        const b = spts[spts.length - 1];
+        const rx = Math.min(a.x, b.x);
+        const ry = Math.min(a.y, b.y);
+        const rw = Math.abs(b.x - a.x);
+        const rh = Math.abs(b.y - a.y);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+      ctx.restore();
+    }
+
+    // 5. Presentation Pointer spotlight ring
+    if (gestureModeRef.current === 'pointer' && pointerSpotRef.current) {
+      const sp = pointerSpotRef.current;
+      ctx.save();
+      ctx.fillStyle = 'rgba(234, 179, 8, 0.35)';
+      ctx.strokeStyle = '#CA8A04';
+      ctx.lineWidth = 2.5 / zoom;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 16 / zoom, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#EAB308';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 4 / zoom, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 6. Laser pointer fading trail
+    if (laserTrailRef.current.length > 0) {
+      const now = Date.now();
+      const fresh = laserTrailRef.current.filter((p) => now - p.time <= LASER_TRAIL_MS);
+      laserTrailRef.current = fresh;
+      if (fresh.length >= 2) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < fresh.length; i++) {
+          const p0 = fresh[i - 1];
+          const p1 = fresh[i];
+          const age = (now - p1.time) / LASER_TRAIL_MS;
+          const alpha = Math.max(0, 1 - age);
+          // Outer red glow
+          ctx.strokeStyle = `rgba(239, 68, 68, ${alpha * 0.45})`;
+          ctx.lineWidth = (11 / zoom) * (0.35 + 0.65 * alpha);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+          // Bright core
+          ctx.strokeStyle = `rgba(254, 242, 242, ${alpha * 0.95})`;
+          ctx.lineWidth = (4 / zoom) * (0.35 + 0.65 * alpha);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (fresh.length === 1) {
+        const alpha = Math.max(0, 1 - (now - fresh[0].time) / LASER_TRAIL_MS);
+        ctx.save();
+        ctx.fillStyle = `rgba(239, 68, 68, ${alpha * 0.85})`;
+        ctx.beginPath();
+        ctx.arc(fresh[0].x, fresh[0].y, 6 / zoom, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }, [
+    buildDraftShape,
+    elements,
+    highlighterColour,
+    highlighterWidth,
+    penColour,
+    penOpacity,
+    penPressureSensitivity,
+    penSmoothing,
+    penWidth,
+    shapeStrokeColour,
+    shapeStrokeWidth,
+    zoom,
+  ]);
+
+  const scheduleLiveDraw = useCallback(() => {
+    if (liveRafRef.current === null) {
+      liveRafRef.current = requestAnimationFrame(drawLiveImmediate);
+    }
+  }, [drawLiveImmediate]);
+
+  // Continuous fade loop while laser trail has active points
+  const ensureLaserFadeLoop = useCallback(() => {
+    if (laserRafRef.current !== null) return;
+    const step = () => {
+      laserRafRef.current = null;
+      drawLiveImmediate();
+      if (laserTrailRef.current.length > 0) {
+        laserRafRef.current = requestAnimationFrame(step);
+      }
+    };
+    laserRafRef.current = requestAnimationFrame(step);
+  }, [drawLiveImmediate]);
+
+  useEffect(() => {
+    return () => {
+      if (stillTimerRef.current !== null) window.clearTimeout(stillTimerRef.current);
+      if (laserRafRef.current !== null) cancelAnimationFrame(laserRafRef.current);
+      if (liveRafRef.current !== null) cancelAnimationFrame(liveRafRef.current);
+      if (staticRafRef.current !== null) cancelAnimationFrame(staticRafRef.current);
+    };
+  }, []);
+
+  const toPagePoint = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      e: { pointerType?: string; pressure?: number; tiltX?: number; tiltY?: number; twist?: number },
+    ): StrokePoint => {
+      const wrapper = pageWrapperRef.current;
+      if (!wrapper) {
+        return { x: 0, y: 0, pressure: 0.5, tiltX: 0, tiltY: 0, twist: 0, time: Date.now() };
+      }
+      const rect = wrapper.getBoundingClientRect();
+      const isPen = e.pointerType === 'pen';
+      return {
+        x: Math.round(((clientX - rect.left) / zoom) * 100) / 100,
+        y: Math.round(((clientY - rect.top) / zoom) * 100) / 100,
+        pressure: isPen ? (e.pressure && e.pressure > 0 ? e.pressure : 0.5) : 0.5,
+        tiltX: isPen ? e.tiltX ?? 0 : 0,
+        tiltY: isPen ? e.tiltY ?? 0 : 0,
+        twist: isPen ? e.twist ?? 0 : 0,
+        time: Date.now(),
+      };
+    },
+    [zoom],
+  );
+
+  const maybeSnapPoint = useCallback(
+    (pt: Point2D): Point2D => {
+      if (!snapToGrid) return pt;
+      return {
+        x: Math.round(snapValueToGrid(pt.x, GRID_SNAP_UNITS) * 100) / 100,
+        y: Math.round(snapValueToGrid(pt.y, GRID_SNAP_UNITS) * 100) / 100,
+      };
+    },
+    [snapToGrid],
+  );
+
+  // Hit-test selection bounding box & handles (in page units)
+  const hitTestSelectionHandle = useCallback(
+    (pt: Point2D, box: BoundingBox): TransformKind | null => {
+      const tol = 11 / zoom;
+      const rotHandle: Point2D = { x: box.x + box.width / 2, y: box.y - 24 / zoom };
+      if (Math.hypot(pt.x - rotHandle.x, pt.y - rotHandle.y) <= tol * 1.2) {
+        return 'rotate';
+      }
+
+      const handles: { kind: ResizeHandle; x: number; y: number }[] = [
+        { kind: 'nw', x: box.x, y: box.y },
+        { kind: 'n', x: box.x + box.width / 2, y: box.y },
+        { kind: 'ne', x: box.x + box.width, y: box.y },
+        { kind: 'e', x: box.x + box.width, y: box.y + box.height / 2 },
+        { kind: 'se', x: box.x + box.width, y: box.y + box.height },
+        { kind: 's', x: box.x + box.width / 2, y: box.y + box.height },
+        { kind: 'sw', x: box.x, y: box.y + box.height },
+        { kind: 'w', x: box.x, y: box.y + box.height / 2 },
+      ];
+      for (const h of handles) {
+        if (Math.hypot(pt.x - h.x, pt.y - h.y) <= tol) {
+          return h.kind;
+        }
+      }
+
+      if (
+        pt.x >= box.x - 4 / zoom &&
+        pt.x <= box.x + box.width + 4 / zoom &&
+        pt.y >= box.y - 4 / zoom &&
+        pt.y <= box.y + box.height + 4 / zoom
+      ) {
+        return 'move';
+      }
+      return null;
+    },
+    [zoom],
+  );
+
+  // Update visual eraser size cursor without React re-renders
+  const updateEraserCursor = useCallback(
+    (clientX: number | null, clientY: number | null, show: boolean) => {
+      const el = eraserCursorRef.current;
+      const wrapper = pageWrapperRef.current;
+      if (!el || !wrapper) return;
+      if (!show || clientX === null || clientY === null) {
+        el.style.display = 'none';
+        return;
+      }
+      const rect = wrapper.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const diameter = Math.max(8, eraserSize * zoom);
+      el.style.display = 'block';
+      el.style.width = `${diameter}px`;
+      el.style.height = `${diameter}px`;
+      el.style.transform = `translate3d(${x - diameter / 2}px, ${y - diameter / 2}px, 0)`;
+    },
+    [eraserSize, zoom],
+  );
+
+  const updateRulerReadout = useCallback(
+    (clientX: number | null, clientY: number | null, text: string | null) => {
+      const el = rulerReadoutRef.current;
+      const wrapper = pageWrapperRef.current;
+      if (!el || !wrapper) return;
+      if (!text || clientX === null || clientY === null) {
+        el.style.display = 'none';
+        return;
+      }
+      const rect = wrapper.getBoundingClientRect();
+      el.style.display = 'block';
+      el.textContent = text;
+      el.style.transform = `translate3d(${clientX - rect.left + 12}px, ${clientY - rect.top - 28}px, 0)`;
+    },
+    [],
+  );
+
+  const clearStillTimer = () => {
+    if (stillTimerRef.current !== null) {
+      window.clearTimeout(stillTimerRef.current);
+      stillTimerRef.current = null;
+    }
+    stillAnchorRef.current = null;
+  };
+
+  const resetStillnessWatch = useCallback(
+    (pt: Point2D) => {
+      if (!shapeRecognition || rulerEdgeLockRef.current !== null || activeTool !== 'pen') return;
+      if (
+        stillAnchorRef.current &&
+        Math.hypot(pt.x - stillAnchorRef.current.x, pt.y - stillAnchorRef.current.y) <= 4
+      ) {
+        return;
+      }
+      stillAnchorRef.current = pt;
+      recognizedShapeRef.current = null;
+      if (stillTimerRef.current !== null) {
+        window.clearTimeout(stillTimerRef.current);
+      }
+      stillTimerRef.current = window.setTimeout(() => {
+        stillTimerRef.current = null;
+        if (gestureModeRef.current !== 'draw' || activePointsRef.current.length < 6) return;
+        const rawStroke = buildStrokeElement(
+          page.id,
+          activePointsRef.current,
+          activeStrokeToolRef.current,
+          penColour,
+          penWidth,
+          penOpacity,
+          0,
+          {
+            smoothing: penSmoothing,
+            pressureSensitivity: penPressureSensitivity,
+            inputType: activeInputTypeRef.current,
+          },
+        );
+        const recognized = recognizeStrokeAsShape(rawStroke);
+        if (recognized) {
+          recognizedShapeRef.current = recognized;
+          scheduleLiveDraw();
+        }
+      }, 450);
+    },
+    [
+      activeTool,
+      page.id,
+      penColour,
+      penOpacity,
+      penPressureSensitivity,
+      penSmoothing,
+      penWidth,
+      scheduleLiveDraw,
+      shapeRecognition,
+    ],
+  );
+
+  const cancelInProgressGesture = useCallback(() => {
+    const mode = gestureModeRef.current;
+    gestureModeRef.current = 'none';
+    activePointerIdRef.current = null;
+    activePointsRef.current = [];
+    lastErasePtRef.current = null;
+    panStartRef.current = null;
+    rulerEdgeLockRef.current = null;
+    rulerStartCmRef.current = null;
+    rulerStartPtRef.current = null;
+    recognizedShapeRef.current = null;
+    shapeDraftRef.current = null;
+    selectPointsRef.current = [];
+    transformStateRef.current = null;
+    pointerSpotRef.current = null;
+    clearStillTimer();
+    updateRulerReadout(null, null, null);
+    setLiveGuides([]);
+    setLiveSelBounds(null);
+
+    if (liveRafRef.current !== null) {
+      cancelAnimationFrame(liveRafRef.current);
+      liveRafRef.current = null;
+    }
+    const live = liveCanvasRef.current;
+    if (live) {
+      live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+    }
+
+    if ((mode === 'erase' && eraseDirtyRef.current) || mode === 'transform') {
+      workingElementsRef.current = baselineElementsRef.current;
+      eraseDirtyRef.current = false;
+      scheduleStaticRedraw();
+    }
+  }, [scheduleStaticRedraw, updateRulerReadout]);
+
+  const commitFreeformPolygon = useCallback(
+    (pts: Point2D[]) => {
+      if (pts.length < 3 || isReadOnly) {
+        freeformPointsRef.current = [];
+        freeformHoverPtRef.current = null;
+        scheduleLiveDraw();
+        return;
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const maxLayer = elements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const shape = buildShapeElement({
+        pageId: page.id,
+        shapeKind: 'freeform',
+        position: { x: minX, y: minY },
+        size: { width: Math.max(4, maxX - minX), height: Math.max(4, maxY - minY) },
+        strokeColour: shapeStrokeColour,
+        fillColour: shapeFillColour,
+        strokeWidth: shapeStrokeWidth,
+        opacity: shapeOpacity,
+        layerOrder: maxLayer + 1,
+        data: {
+          points: pts.map((p) => ({ x: p.x - minX, y: p.y - minY })),
+        },
+      });
+      freeformPointsRef.current = [];
+      freeformHoverPtRef.current = null;
+      scheduleLiveDraw();
+      onCommitShape(shape);
+    },
+    [
+      elements,
+      isReadOnly,
+      onCommitShape,
+      page.id,
+      scheduleLiveDraw,
+      shapeFillColour,
+      shapeOpacity,
+      shapeStrokeColour,
+      shapeStrokeWidth,
+    ],
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pointerType = (e.pointerType || 'mouse') as StrokeInputType;
+
+    // Two-finger pinch & pan
+    if (pointerType === 'touch') {
+      activeTouchesRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+
+      if (activeTouchesRef.current.size === 2) {
+        cancelInProgressGesture();
+        gestureModeRef.current = 'pinch';
+        const pts = Array.from(activeTouchesRef.current.values());
+        const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
+        pinchStateRef.current = {
+          lastDist: Math.max(10, dist),
+          lastMidX: (pts[0].clientX + pts[1].clientX) / 2,
+          lastMidY: (pts[0].clientY + pts[1].clientY) / 2,
+          currentZoom: zoom,
+        };
+        e.preventDefault();
+        return;
+      }
+      if (activeTouchesRef.current.size > 2) return;
+    }
+
+    if (activePointerIdRef.current !== null) return;
+    if (pointerType === 'mouse' && e.button !== 0 && e.button !== 5 && e.button !== 1) return;
+
+    const scroller = scrollRef.current;
+    const isHandGesture =
+      spacePressedRef.current ||
+      activeTool === 'hand' ||
+      e.button === 1 ||
+      (pointerType === 'touch' && !penOnlyMode && fingerAction === 'pan');
+
+    if (isHandGesture && scroller) {
+      e.preventDefault();
+      pageWrapperRef.current?.setPointerCapture(e.pointerId);
+      activePointerIdRef.current = e.pointerId;
+      gestureModeRef.current = 'pan';
+      panStartRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        scrollLeft: scroller.scrollLeft,
+        scrollTop: scroller.scrollTop,
+      };
+      return;
+    }
+
+    // Presentation pointer & laser work even in read-only mode
+    if (activeTool === 'pointer') {
+      e.preventDefault();
+      pageWrapperRef.current?.setPointerCapture(e.pointerId);
+      activePointerIdRef.current = e.pointerId;
+      gestureModeRef.current = 'pointer';
+      pointerSpotRef.current = toPagePoint(e.clientX, e.clientY, e);
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (activeTool === 'laser') {
+      e.preventDefault();
+      pageWrapperRef.current?.setPointerCapture(e.pointerId);
+      activePointerIdRef.current = e.pointerId;
+      gestureModeRef.current = 'laser';
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      laserTrailRef.current.push({ x: pt.x, y: pt.y, time: Date.now() });
+      ensureLaserFadeLoop();
+      return;
+    }
+
+    if (isReadOnly) return;
+    if (pointerType === 'touch' && penOnlyMode) return;
+
+    // Text tool: clicking empty space places a new text box right where clicked
+    if (activeTool === 'text') {
+      e.preventDefault();
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      onCreateTextBoxAt(pt);
+      return;
+    }
+
+    if (editingTextId) {
+      onStartTextEdit(null);
+    }
+
+    const isStylusEraser =
+      pointerType === 'pen' && ((e.buttons & 32) !== 0 || e.button === 5);
+    const isFingerEraser = pointerType === 'touch' && fingerAction === 'erase';
+    const isFingerSelect = pointerType === 'touch' && fingerAction === 'select';
+    const isErasing = isStylusEraser || isFingerEraser || activeTool === 'eraser';
+    const isSelecting = !isErasing && (activeTool === 'select' || isFingerSelect);
+
+    e.preventDefault();
+    pageWrapperRef.current?.setPointerCapture(e.pointerId);
+    activePointerIdRef.current = e.pointerId;
+    activeInputTypeRef.current = pointerType;
+
+    // 1. ERASER
+    if (isErasing) {
+      gestureModeRef.current = 'erase';
+      baselineElementsRef.current = elements;
+      workingElementsRef.current = elements;
+      eraseDirtyRef.current = false;
+
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      lastErasePtRef.current = pt;
+      updateEraserCursor(e.clientX, e.clientY, true);
+
+      const step = applyEraserSegment(
+        workingElementsRef.current,
+        pt,
+        pt,
+        eraserSize / 2,
+        eraserMode,
+        eraserTarget,
+      );
+      if (step.removedIds.length > 0 || step.addedStrokes.length > 0) {
+        const removedSet = new Set(step.removedIds);
+        workingElementsRef.current = [
+          ...workingElementsRef.current.filter((el) => !removedSet.has(el.id)),
+          ...step.addedStrokes,
+        ].sort((a, b) => a.layerOrder - b.layerOrder);
+        eraseDirtyRef.current = true;
+        scheduleStaticRedraw();
+      }
+      return;
+    }
+
+    // 2. SELECTION & TRANSFORM
+    if (isSelecting) {
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      if (selectionBounds && selectedElements.length > 0 && !e.shiftKey) {
+        const handleHit = hitTestSelectionHandle(pt, selectionBounds);
+        if (handleHit) {
+          gestureModeRef.current = 'transform';
+          baselineElementsRef.current = elements;
+          workingElementsRef.current = elements;
+          const cx = selectionBounds.x + selectionBounds.width / 2;
+          const cy = selectionBounds.y + selectionBounds.height / 2;
+          transformStateRef.current = {
+            kind: handleHit,
+            startPt: pt,
+            originBounds: { ...selectionBounds },
+            targetOriginals: selectedElements,
+            targetIdsSet: new Set(selectedIds),
+            startAngleRad: Math.atan2(pt.y - cy, pt.x - cx),
+            dirty: false,
+          };
+          setLiveSelBounds({ ...selectionBounds });
+          return;
+        }
+      }
+
+      gestureModeRef.current = 'select';
+      selectPointsRef.current = [pt];
+      selectModeRef.current = selectionMode;
+      selectShiftRef.current = e.shiftKey;
+      scheduleLiveDraw();
+      return;
+    }
+
+    // 3. SHAPES
+    if (activeTool === 'shape') {
+      const rawPt = toPagePoint(e.clientX, e.clientY, e);
+      if (activeShapeKind === 'freeform') {
+        const pt = maybeSnapPoint(rawPt);
+        const existing = freeformPointsRef.current;
+        if (
+          existing.length >= 3 &&
+          Math.hypot(pt.x - existing[0].x, pt.y - existing[0].y) <= 14 / zoom
+        ) {
+          activePointerIdRef.current = null;
+          if (pageWrapperRef.current?.hasPointerCapture(e.pointerId)) {
+            pageWrapperRef.current.releasePointerCapture(e.pointerId);
+          }
+          commitFreeformPolygon(existing);
+          return;
+        }
+        freeformPointsRef.current = [...existing, pt];
+        freeformHoverPtRef.current = pt;
+        activePointerIdRef.current = null;
+        if (pageWrapperRef.current?.hasPointerCapture(e.pointerId)) {
+          pageWrapperRef.current.releasePointerCapture(e.pointerId);
+        }
+        scheduleLiveDraw();
+        return;
+      }
+
+      let startPt = maybeSnapPoint(rawPt);
+      let startAnchor: ConnectorEndpointAnchor | null = null;
+      if (activeShapeKind === 'connector') {
+        const hit = findNearestShapePort(elements, rawPt, 24 / zoom);
+        if (hit) {
+          startPt = hit.point;
+          startAnchor = hit.anchor;
+        }
+      }
+      gestureModeRef.current = 'shape';
+      shapeDraftRef.current = {
+        kind: activeShapeKind,
+        start: startPt,
+        end: startPt,
+        startAnchor,
+        endAnchor: null,
+        hoveredPortPoint: null,
+      };
+      scheduleLiveDraw();
+      return;
+    }
+
+    // 4. PEN / HIGHLIGHTER DRAWING (with optional ruler edge snapping & hold-still recognition)
+    gestureModeRef.current = 'draw';
+    activeStrokeToolRef.current = activeTool === 'highlighter' ? 'highlighter' : penStyle;
+    recognizedShapeRef.current = null;
+    rulerEdgeLockRef.current = null;
+    rulerStartCmRef.current = null;
+    rulerStartPtRef.current = null;
+
+    let pt = toPagePoint(e.clientX, e.clientY, e);
+    if (activeTool === 'pen' && ruler.visible) {
+      const snap = snapPointToRuler(ruler, pt, null, 20);
+      if (snap) {
+        rulerEdgeLockRef.current = snap.edge;
+        rulerStartCmRef.current = snap.cmFromZero;
+        rulerStartPtRef.current = snap.point;
+        pt = { ...pt, x: snap.point.x, y: snap.point.y };
+        updateRulerReadout(
+          e.clientX,
+          e.clientY,
+          `0.0 cm (mark ${snap.cmFromZero.toFixed(1)} cm)`,
+        );
+      }
+    }
+
+    activePointsRef.current = [pt];
+    resetStillnessWatch(pt);
+    scheduleLiveDraw();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pointerType = (e.pointerType || 'mouse') as StrokeInputType;
+
+    // Two-finger pinch & pan
+    if (pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+
+      if (gestureModeRef.current === 'pinch' && activeTouchesRef.current.size === 2) {
+        e.preventDefault();
+        const scroller = scrollRef.current;
+        const ps = pinchStateRef.current;
+        if (!scroller || !ps) return;
+
+        const pts = Array.from(activeTouchesRef.current.values());
+        const newDist = Math.max(
+          10,
+          Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY),
+        );
+        const newMidX = (pts[0].clientX + pts[1].clientX) / 2;
+        const newMidY = (pts[0].clientY + pts[1].clientY) / 2;
+
+        scroller.scrollLeft -= newMidX - ps.lastMidX;
+        scroller.scrollTop -= newMidY - ps.lastMidY;
+
+        const ratio = newDist / ps.lastDist;
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, Math.round(ps.currentZoom * ratio * 100) / 100),
+        );
+        if (Math.abs(nextZoom - ps.currentZoom) >= 0.01) {
+          onViewportChange(page.id, { zoom: nextZoom });
+          ps.currentZoom = nextZoom;
+          ps.lastDist = newDist;
+        }
+        ps.lastMidX = newMidX;
+        ps.lastMidY = newMidY;
+        return;
+      }
+    }
+
+    // Hover rubber-band for freeform polygon
+    if (activeTool === 'shape' && activeShapeKind === 'freeform' && freeformPointsRef.current.length > 0) {
+      freeformHoverPtRef.current = maybeSnapPoint(toPagePoint(e.clientX, e.clientY, e));
+      scheduleLiveDraw();
+    }
+
+    // Update hover eraser cursor
+    const hoveringStylusEraser = pointerType === 'pen' && (e.buttons & 32) !== 0;
+    if (
+      (activeTool === 'eraser' || hoveringStylusEraser || gestureModeRef.current === 'erase') &&
+      !spacePressedRef.current
+    ) {
+      updateEraserCursor(e.clientX, e.clientY, true);
+    } else {
+      updateEraserCursor(null, null, false);
+    }
+
+    if (activePointerIdRef.current !== e.pointerId) return;
+
+    if (gestureModeRef.current === 'pan') {
+      const scroller = scrollRef.current;
+      const start = panStartRef.current;
+      if (scroller && start) {
+        e.preventDefault();
+        scroller.scrollLeft = start.scrollLeft - (e.clientX - start.clientX);
+        scroller.scrollTop = start.scrollTop - (e.clientY - start.clientY);
+      }
+      return;
+    }
+
+    if (gestureModeRef.current === 'pointer') {
+      e.preventDefault();
+      pointerSpotRef.current = toPagePoint(e.clientX, e.clientY, e);
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (gestureModeRef.current === 'laser') {
+      e.preventDefault();
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      laserTrailRef.current.push({ x: pt.x, y: pt.y, time: Date.now() });
+      ensureLaserFadeLoop();
+      return;
+    }
+
+    if (gestureModeRef.current === 'erase') {
+      e.preventDefault();
+      const nativeEvt = e.nativeEvent as PointerEvent;
+      const events = nativeEvt.getCoalescedEvents?.();
+      const list = events && events.length > 0 ? events : [e];
+      let changed = false;
+
+      for (const evt of list) {
+        const pt = toPagePoint(evt.clientX, evt.clientY, evt);
+        const prev = lastErasePtRef.current ?? pt;
+        const step = applyEraserSegment(
+          workingElementsRef.current,
+          prev,
+          pt,
+          eraserSize / 2,
+          eraserMode,
+          eraserTarget,
+        );
+        lastErasePtRef.current = pt;
+        if (step.removedIds.length > 0 || step.addedStrokes.length > 0) {
+          const removedSet = new Set(step.removedIds);
+          workingElementsRef.current = [
+            ...workingElementsRef.current.filter((el) => !removedSet.has(el.id)),
+            ...step.addedStrokes,
+          ].sort((a, b) => a.layerOrder - b.layerOrder);
+          changed = true;
+        }
+      }
+      if (changed) {
+        eraseDirtyRef.current = true;
+        scheduleStaticRedraw();
+      }
+      return;
+    }
+
+    if (gestureModeRef.current === 'select') {
+      e.preventDefault();
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      if (selectModeRef.current === 'lasso') {
+        selectPointsRef.current.push(pt);
+      } else {
+        selectPointsRef.current = [selectPointsRef.current[0], pt];
+      }
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (gestureModeRef.current === 'transform' && transformStateRef.current) {
+      e.preventDefault();
+      const ts = transformStateRef.current;
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      let updated: PageElement[] = [];
+
+      if (ts.kind === 'move') {
+        let dx = pt.x - ts.startPt.x;
+        let dy = pt.y - ts.startPt.y;
+        if (snapToGrid) {
+          const snappedX = snapValueToGrid(ts.originBounds.x + dx, GRID_SNAP_UNITS);
+          const snappedY = snapValueToGrid(ts.originBounds.y + dy, GRID_SNAP_UNITS);
+          dx = snappedX - ts.originBounds.x;
+          dy = snappedY - ts.originBounds.y;
+        }
+        if (alignmentGuides) {
+          const movedBox: BoundingBox = {
+            ...ts.originBounds,
+            x: ts.originBounds.x + dx,
+            y: ts.originBounds.y + dy,
+          };
+          const res = computeAlignmentGuides(
+            movedBox,
+            baselineElementsRef.current,
+            ts.targetIdsSet,
+            6 / zoom,
+          );
+          dx += res.dx;
+          dy += res.dy;
+          setLiveGuides(res.guides);
+        } else {
+          setLiveGuides([]);
+        }
+        updated = moveElementsByDelta(ts.targetOriginals, dx, dy, baselineElementsRef.current);
+        setLiveSelBounds({
+          ...ts.originBounds,
+          x: ts.originBounds.x + dx,
+          y: ts.originBounds.y + dy,
+        });
+      } else if (ts.kind === 'rotate') {
+        const cx = ts.originBounds.x + ts.originBounds.width / 2;
+        const cy = ts.originBounds.y + ts.originBounds.height / 2;
+        const currAngle = Math.atan2(pt.y - cy, pt.x - cx);
+        let deltaRad = currAngle - ts.startAngleRad;
+        if (e.shiftKey) {
+          const deg = Math.round(((deltaRad * 180) / Math.PI) / 15) * 15;
+          deltaRad = (deg * Math.PI) / 180;
+        }
+        updated = rotateElementsAroundCenter(
+          ts.targetOriginals,
+          { x: cx, y: cy },
+          deltaRad,
+          baselineElementsRef.current,
+        );
+        const targetMoved = updated.filter((u) => ts.targetIdsSet.has(u.id));
+        setLiveSelBounds(getElementsBounds(targetMoved));
+      } else {
+        // Resize handles
+        const ob = ts.originBounds;
+        let x1 = ob.x;
+        let y1 = ob.y;
+        let x2 = ob.x + ob.width;
+        let y2 = ob.y + ob.height;
+        const dx = pt.x - ts.startPt.x;
+        const dy = pt.y - ts.startPt.y;
+
+        if (ts.kind.includes('w')) x1 = Math.min(x2 - 12, ob.x + dx);
+        if (ts.kind.includes('e')) x2 = Math.max(x1 + 12, ob.x + ob.width + dx);
+        if (ts.kind.includes('n')) y1 = Math.min(y2 - 12, ob.y + dy);
+        if (ts.kind.includes('s')) y2 = Math.max(y1 + 12, ob.y + ob.height + dy);
+
+        if (snapToGrid) {
+          if (ts.kind.includes('w')) x1 = Math.min(x2 - 12, snapValueToGrid(x1, GRID_SNAP_UNITS));
+          if (ts.kind.includes('e')) x2 = Math.max(x1 + 12, snapValueToGrid(x2, GRID_SNAP_UNITS));
+          if (ts.kind.includes('n')) y1 = Math.min(y2 - 12, snapValueToGrid(y1, GRID_SNAP_UNITS));
+          if (ts.kind.includes('s')) y2 = Math.max(y1 + 12, snapValueToGrid(y2, GRID_SNAP_UNITS));
+        }
+
+        const newBounds: BoundingBox = {
+          x: x1,
+          y: y1,
+          width: Math.max(12, x2 - x1),
+          height: Math.max(12, y2 - y1),
+        };
+        updated = scaleElementsFromBounds(
+          ts.targetOriginals,
+          ob,
+          newBounds,
+          baselineElementsRef.current,
+        );
+        setLiveSelBounds(newBounds);
+      }
+
+      ts.dirty = true;
+      const updatedMap = new Map(updated.map((u) => [u.id, u]));
+      workingElementsRef.current = baselineElementsRef.current
+        .map((el) => updatedMap.get(el.id) ?? el)
+        .sort((a, b) => a.layerOrder - b.layerOrder);
+      scheduleStaticRedraw();
+      return;
+    }
+
+    if (gestureModeRef.current === 'shape' && shapeDraftRef.current) {
+      e.preventDefault();
+      const rawPt = toPagePoint(e.clientX, e.clientY, e);
+      const sd = shapeDraftRef.current;
+      let endPt = maybeSnapPoint(rawPt);
+      let endAnchor: ConnectorEndpointAnchor | null = null;
+      let hoveredPort: Point2D | null = null;
+
+      if (sd.kind === 'connector') {
+        const hit = findNearestShapePort(elements, rawPt, 24 / zoom);
+        if (hit) {
+          endPt = hit.point;
+          endAnchor = hit.anchor;
+          hoveredPort = hit.point;
+        }
+      }
+
+      sd.end = endPt;
+      sd.endAnchor = endAnchor;
+      sd.hoveredPortPoint = hoveredPort;
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (gestureModeRef.current === 'draw') {
+      e.preventDefault();
+      const nativeEvt = e.nativeEvent as PointerEvent;
+      const coalesced = nativeEvt.getCoalescedEvents?.();
+      const events = coalesced && coalesced.length > 0 ? coalesced : [e];
+      let latestPt: StrokePoint | null = null;
+
+      for (const evt of events) {
+        let pt = toPagePoint(evt.clientX, evt.clientY, evt);
+        if (rulerEdgeLockRef.current && ruler.visible) {
+          const snap = snapPointToRuler(ruler, pt, rulerEdgeLockRef.current, 9999);
+          if (snap) {
+            pt = { ...pt, x: snap.point.x, y: snap.point.y };
+            const startPt = rulerStartPtRef.current;
+            const lenCm = startPt
+              ? Math.hypot(snap.point.x - startPt.x, snap.point.y - startPt.y) / UNITS_PER_CM
+              : 0;
+            const startMark = rulerStartCmRef.current ?? 0;
+            updateRulerReadout(
+              e.clientX,
+              e.clientY,
+              `${lenCm.toFixed(1)} cm (${startMark.toFixed(1)} → ${snap.cmFromZero.toFixed(1)} cm)`,
+            );
+          }
+        }
+        activePointsRef.current.push(pt);
+        latestPt = pt;
+      }
+
+      if (latestPt) {
+        resetStillnessWatch(latestPt);
+      }
+      scheduleLiveDraw();
+    }
+  };
+
+  const finishGesture = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.delete(e.pointerId);
+      if (gestureModeRef.current === 'pinch' && activeTouchesRef.current.size < 2) {
+        pinchStateRef.current = null;
+        gestureModeRef.current = 'none';
+      }
+    }
+
+    if (activePointerIdRef.current !== e.pointerId) return;
+
+    const wrapper = pageWrapperRef.current;
+    const live = liveCanvasRef.current;
+    if (wrapper && wrapper.hasPointerCapture(e.pointerId)) {
+      wrapper.releasePointerCapture(e.pointerId);
+    }
+
+    const mode = gestureModeRef.current;
+    gestureModeRef.current = 'none';
+    activePointerIdRef.current = null;
+    panStartRef.current = null;
+    lastErasePtRef.current = null;
+    clearStillTimer();
+    updateRulerReadout(null, null, null);
+
+    if (mode === 'pointer') {
+      pointerSpotRef.current = null;
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (mode === 'laser') {
+      ensureLaserFadeLoop();
+      return;
+    }
+
+    if (mode === 'erase') {
+      updateEraserCursor(e.clientX, e.clientY, activeTool === 'eraser');
+      if (cancelled) {
+        workingElementsRef.current = baselineElementsRef.current;
+        eraseDirtyRef.current = false;
+        scheduleStaticRedraw();
+        return;
+      }
+      if (eraseDirtyRef.current) {
+        eraseDirtyRef.current = false;
+        const baseMap = new Map(baselineElementsRef.current.map((el) => [el.id, el]));
+        const workMap = new Map(workingElementsRef.current.map((el) => [el.id, el]));
+        const removed = baselineElementsRef.current.filter((el) => !workMap.has(el.id));
+        const added = workingElementsRef.current.filter(
+          (el): el is StrokeElement => !baseMap.has(el.id) && el.type === 'stroke',
+        );
+        if (removed.length > 0 || added.length > 0) {
+          onCommitErase(removed, added);
+        }
+      }
+      return;
+    }
+
+    if (mode === 'transform') {
+      const ts = transformStateRef.current;
+      transformStateRef.current = null;
+      setLiveGuides([]);
+      setLiveSelBounds(null);
+
+      if (cancelled || !ts || !ts.dirty) {
+        workingElementsRef.current = baselineElementsRef.current;
+        scheduleStaticRedraw();
+        return;
+      }
+
+      const workMap = new Map(workingElementsRef.current.map((el) => [el.id, el]));
+      const changedOld: PageElement[] = [];
+      const changedNew: PageElement[] = [];
+      for (const orig of baselineElementsRef.current) {
+        const next = workMap.get(orig.id);
+        if (next && next !== orig) {
+          changedOld.push(orig);
+          changedNew.push(next);
+        }
+      }
+      if (changedOld.length > 0) {
+        const label =
+          ts.kind === 'move' ? 'Move selection' : ts.kind === 'rotate' ? 'Rotate selection' : 'Resize selection';
+        onUpdateElements(changedOld, changedNew, label);
+      }
+      return;
+    }
+
+    if (mode === 'select') {
+      const pts = selectPointsRef.current;
+      const selMode = selectModeRef.current;
+      const additive = selectShiftRef.current;
+      selectPointsRef.current = [];
+      if (live) live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+
+      if (cancelled || pts.length === 0) return;
+
+      const start = pts[0];
+      const end = pts[pts.length - 1];
+      let maxSpread = 0;
+      for (const p of pts) {
+        maxSpread = Math.max(maxSpread, Math.hypot(p.x - start.x, p.y - start.y));
+      }
+
+      let pickedIds: string[] = [];
+      if (maxSpread < 6 / zoom) {
+        // Click select (topmost hit element)
+        const orderedDesc = [...elements].sort((a, b) => b.layerOrder - a.layerOrder);
+        const hit = orderedDesc.find((el) => hitTestElement(el, start, 8 / zoom));
+        if (hit) {
+          const hitGroupIds = expandSelectionWithGroups(new Set([hit.id]), elements);
+          if (additive) {
+            const next = new Set(selectedIds);
+            const allPresent = hitGroupIds.every((id) => next.has(id));
+            if (allPresent) hitGroupIds.forEach((id) => next.delete(id));
+            else hitGroupIds.forEach((id) => next.add(id));
+            pickedIds = Array.from(next);
+          } else {
+            pickedIds = hitGroupIds;
+          }
+        } else if (additive) {
+          pickedIds = selectedIds;
+        }
+      } else if (selMode === 'lasso') {
+        const ids = selectByLasso(elements, pts);
+        pickedIds = additive ? Array.from(new Set([...selectedIds, ...ids])) : ids;
+      } else {
+        const rect: BoundingBox = {
+          x: Math.min(start.x, end.x),
+          y: Math.min(start.y, end.y),
+          width: Math.abs(end.x - start.x),
+          height: Math.abs(end.y - start.y),
+        };
+        const ids = selectByRect(elements, rect);
+        pickedIds = additive ? Array.from(new Set([...selectedIds, ...ids])) : ids;
+      }
+
+      onSelectIds(pickedIds);
+      return;
+    }
+
+    if (mode === 'shape') {
+      const sd = shapeDraftRef.current;
+      shapeDraftRef.current = null;
+      if (live) live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+      if (cancelled || !sd) return;
+      const dist = Math.hypot(sd.end.x - sd.start.x, sd.end.y - sd.start.y);
+      if (dist < 6) return;
+
+      const maxLayer = elements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const shape = buildDraftShape(sd.kind, sd.start, sd.end, sd.startAnchor, sd.endAnchor);
+      shape.layerOrder = maxLayer + 1;
+      onCommitShape(shape);
+      return;
+    }
+
+    if (mode === 'draw') {
+      if (liveRafRef.current !== null) {
+        cancelAnimationFrame(liveRafRef.current);
+        liveRafRef.current = null;
+      }
+      const points = activePointsRef.current;
+      const recognized = recognizedShapeRef.current;
+      activePointsRef.current = [];
+      recognizedShapeRef.current = null;
+      rulerEdgeLockRef.current = null;
+      rulerStartCmRef.current = null;
+      rulerStartPtRef.current = null;
+
+      if (live) {
+        live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+      }
+
+      if (!cancelled && points.length > 0) {
+        const maxLayer = elements.reduce((max, el) => Math.max(max, el.layerOrder), 0);
+        const tool = activeStrokeToolRef.current;
+        const isHl = tool === 'highlighter';
+        const stroke = buildStrokeElement(
+          page.id,
+          points,
+          tool,
+          isHl ? highlighterColour : penColour,
+          isHl ? highlighterWidth : penWidth,
+          isHl ? highlighterOpacity : penOpacity,
+          maxLayer + 1,
+          {
+            smoothing: penSmoothing,
+            pressureSensitivity: penPressureSensitivity,
+            inputType: activeInputTypeRef.current,
+          },
+        );
+
+        if (recognized && !isHl) {
+          recognized.layerOrder = maxLayer + 1;
+          onCommitRecognizedShape(stroke, recognized);
+        } else {
+          onCommitStroke(stroke);
+        }
+      }
+    }
+  };
+
+  // Double-click finishes freeform polygon
+  const handleDoubleClick = () => {
+    if (activeTool === 'shape' && activeShapeKind === 'freeform' && freeformPointsRef.current.length >= 3) {
+      commitFreeformPolygon(freeformPointsRef.current);
+    }
+  };
+
+  // Ctrl + wheel / trackpad pinch zoom centered on pointer
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+
+    const scroller = scrollRef.current;
+    const wrapper = pageWrapperRef.current;
+    if (!scroller || !wrapper) return;
+
+    const factor = Math.exp(-e.deltaY * 0.003);
+    const nextZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, Math.round(zoom * factor * 100) / 100),
+    );
+    if (nextZoom === zoom) return;
+
+    const sRect = scroller.getBoundingClientRect();
+    const wRect = wrapper.getBoundingClientRect();
+    const pointerInPageX = (e.clientX - wRect.left) / zoom;
+    const pointerInPageY = (e.clientY - wRect.top) / zoom;
+    const pointerInScrollerX = e.clientX - sRect.left;
+    const pointerInScrollerY = e.clientY - sRect.top;
+
+    onViewportChange(page.id, { zoom: nextZoom });
+
+    requestAnimationFrame(() => {
+      const nextWRect = wrapper.getBoundingClientRect();
+      const currentOffsetX = nextWRect.left - sRect.left + scroller.scrollLeft;
+      const currentOffsetY = nextWRect.top - sRect.top + scroller.scrollTop;
+      const nextScrollLeft = Math.max(0, currentOffsetX + pointerInPageX * nextZoom - pointerInScrollerX);
+      const nextScrollTop = Math.max(0, currentOffsetY + pointerInPageY * nextZoom - pointerInScrollerY);
+      scroller.scrollLeft = nextScrollLeft;
+      scroller.scrollTop = nextScrollTop;
+      scheduleStaticRedraw();
+    });
+  };
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    scheduleStaticRedraw();
+    onViewportChange(page.id, {
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+    });
+  };
+
+  const isLiveHighlighter =
+    activeTool === 'highlighter' && !spacePressed && gestureModeRef.current !== 'erase';
+
+  const cursorStyle = spacePressed || activeTool === 'hand'
+    ? gestureModeRef.current === 'pan'
+      ? 'grabbing'
+      : 'grab'
+    : activeTool === 'pointer' || activeTool === 'laser'
+      ? 'none'
+      : isReadOnly
+        ? 'not-allowed'
+        : activeTool === 'eraser'
+          ? 'none'
+          : activeTool === 'text'
+            ? 'text'
+            : activeTool === 'select'
+              ? 'default'
+              : 'crosshair';
+
+  const hasElements = elements.length > 0;
+  const isObjectMode = activeTool === 'select' || activeTool === 'text';
+
+  const textElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is TextElement => e.type === 'text')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const equationElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is EquationElement => e.type === 'equation')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const bookmarkElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is BookmarkElement => e.type === 'bookmark')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const pageBreakElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is PageBreakElement => e.type === 'page-break')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={handleScroll}
+      onWheel={handleWheel}
+      className="relative flex-1 overflow-auto bg-[var(--ink-desk)] p-6 sm:p-8 focus:outline-none"
+      tabIndex={0}
+      aria-label={`Canvas workspace for ${page.title}`}
+    >
+      <div className="mx-auto flex min-h-full items-start justify-center">
+        <div
+          ref={pageWrapperRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={(e) => finishGesture(e, false)}
+          onPointerCancel={(e) => finishGesture(e, true)}
+          onPointerLeave={() => updateEraserCursor(null, null, false)}
+          onDoubleClick={handleDoubleClick}
+          className={`isolate relative shrink-0 overflow-hidden shadow-[0_4px_24px_rgba(15,23,42,0.12)] ${
+            isTransparentPaper
+              ? 'bg-[repeating-conic-gradient(rgba(148,163,184,0.15)_0%_25%,transparent_0%_50%)] bg-[length:18px_18px] ring-1 ring-dashed ring-slate-400/70'
+              : 'ring-1 ring-black/10'
+          }`}
+          style={{
+            width: `${displayWidth}px`,
+            height: `${displayHeight}px`,
+            cursor: cursorStyle,
+            touchAction: isObjectMode || activeTool === 'hand' ? 'pan-x pan-y' : 'none',
+          }}
+        >
+          {/* Layer 1: Paper & template pattern */}
+          <canvas
+            ref={paperCanvasRef}
+            className="pointer-events-none absolute z-0 block"
+          />
+
+          {/* Layer 2: Inserted Objects (Text boxes, Tables, Equations, Bookmarks, Page breaks) */}
+          <div
+            className="pointer-events-none absolute top-0 left-0 z-10"
+            style={{
+              width: `${dims.width}px`,
+              height: `${dims.height}px`,
+              transform: `scale(${zoom})`,
+              transformOrigin: '0 0',
+            }}
+          >
+            {pageBreakElements.map((pb) => (
+              <PageBreakItem
+                key={pb.id}
+                element={pb}
+                pageWidth={dims.width}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(pb.id)}
+                isReadOnly={isReadOnly}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onUpdatePageBreak={(orig, next, label) => onUpdateElements([orig], [next], label)}
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+
+            {textElements.map((tb) => (
+              <TextBoxItem
+                key={tb.id}
+                element={tb}
+                zoom={zoom}
+                darkPaper={darkPaper}
+                isSelected={selectedSet.has(tb.id)}
+                isEditing={editingTextId === tb.id}
+                activeTool={activeTool}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                findQuery={findQuery}
+                onSelect={(id, additive) => {
+                  if (editingTextId && editingTextId !== id) {
+                    onStartTextEdit(null);
+                  }
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onStartEdit={(id) => onStartTextEdit(id)}
+                onStopEdit={() => onStartTextEdit(null)}
+                onCommitContent={onCommitTextContent}
+                onUpdateGeometry={(orig, nextPos, nextSize, label) =>
+                  onUpdateElements(
+                    [orig],
+                    [{ ...orig, position: nextPos, size: nextSize, updatedAt: Date.now() }],
+                    label,
+                  )
+                }
+                onDeleteElement={onDeleteObjectElement}
+                onRegisterHandle={onRegisterTextHandle}
+                onEditorSelectionChange={onEditorSelectionChange}
+                onRequestUndo={onRequestUndo}
+                onRequestRedo={onRequestRedo}
+              />
+            ))}
+
+            {equationElements.map((eq) => (
+              <EquationItem
+                key={eq.id}
+                element={eq}
+                zoom={zoom}
+                darkPaper={darkPaper}
+                isSelected={selectedSet.has(eq.id)}
+                activeTool={activeTool}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onEditEquation={onEditEquation}
+                onUpdateGeometry={(orig, nextPos, nextSize, nextFontSize, label) =>
+                  onUpdateElements(
+                    [orig],
+                    [
+                      {
+                        ...orig,
+                        position: nextPos,
+                        size: nextSize,
+                        fontSize: nextFontSize,
+                        updatedAt: Date.now(),
+                      },
+                    ],
+                    label,
+                  )
+                }
+                onDeleteElement={onDeleteObjectElement}
+              />
+            ))}
+
+            {bookmarkElements.map((bm) => (
+              <BookmarkItem
+                key={bm.id}
+                element={bm}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(bm.id)}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onUpdateBookmark={(orig, next, label) => onUpdateElements([orig], [next], label)}
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+          </div>
+
+          {/* Layer 3a: Highlighter blend layer (sits above text & objects so text stays readable) */}
+          <canvas
+            ref={highlighterCanvasRef}
+            style={{ mixBlendMode: darkPaper ? 'screen' : 'multiply' }}
+            className="pointer-events-none absolute z-20 block"
+          />
+
+          {/* Layer 3b: Static ink strokes & shapes */}
+          <canvas
+            ref={staticCanvasRef}
+            className="pointer-events-none absolute z-[25] block"
+          />
+
+          {/* Layer 3c: Live ink stroke / shape preview / selection marquee / laser */}
+          <canvas
+            ref={liveCanvasRef}
+            style={{
+              touchAction: 'none',
+              pointerEvents: isObjectMode ? 'none' : 'auto',
+              cursor: cursorStyle,
+              opacity: isLiveHighlighter ? highlighterOpacity : 1,
+              mixBlendMode: isLiveHighlighter
+                ? darkPaper
+                  ? 'screen'
+                  : 'multiply'
+                : 'normal',
+            }}
+            className="absolute z-30 block"
+            aria-label={`Drawing surface for ${page.title}`}
+          />
+
+          {/* Selection bounding box, handles & alignment guides (non-interactive SVG overlay) */}
+          {(selectionBounds || liveGuides.length > 0) && (
+            <svg
+              width={displayWidth}
+              height={displayHeight}
+              viewBox={`0 0 ${dims.width} ${dims.height}`}
+              className="pointer-events-none absolute inset-0 z-[35] overflow-visible"
+            >
+              {/* Smart alignment guides */}
+              {liveGuides.map((g, i) =>
+                g.orientation === 'vertical' ? (
+                  <line
+                    key={`vg-${i}`}
+                    x1={g.pos}
+                    y1={0}
+                    x2={g.pos}
+                    y2={dims.height}
+                    stroke="#EA580C"
+                    strokeWidth={1 / zoom}
+                    strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                  />
+                ) : (
+                  <line
+                    key={`hg-${i}`}
+                    x1={0}
+                    y1={g.pos}
+                    x2={dims.width}
+                    y2={g.pos}
+                    stroke="#EA580C"
+                    strokeWidth={1 / zoom}
+                    strokeDasharray={`${4 / zoom} ${3 / zoom}`}
+                  />
+                ),
+              )}
+
+              {/* Selection bounding frame & resize/rotate handles */}
+              {selectionBounds && !isReadOnly && (
+                <g>
+                  <rect
+                    x={selectionBounds.x}
+                    y={selectionBounds.y}
+                    width={selectionBounds.width}
+                    height={selectionBounds.height}
+                    fill="rgba(34, 83, 200, 0.04)"
+                    stroke="#2253C8"
+                    strokeWidth={1.5 / zoom}
+                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                  />
+                  {/* Rotation stem & handle */}
+                  <line
+                    x1={selectionBounds.x + selectionBounds.width / 2}
+                    y1={selectionBounds.y}
+                    x2={selectionBounds.x + selectionBounds.width / 2}
+                    y2={selectionBounds.y - 24 / zoom}
+                    stroke="#2253C8"
+                    strokeWidth={1.2 / zoom}
+                  />
+                  <circle
+                    cx={selectionBounds.x + selectionBounds.width / 2}
+                    cy={selectionBounds.y - 24 / zoom}
+                    r={5 / zoom}
+                    fill="#FFFFFF"
+                    stroke="#2253C8"
+                    strokeWidth={1.6 / zoom}
+                  />
+                  {/* 8 resize handles */}
+                  {[
+                    [selectionBounds.x, selectionBounds.y],
+                    [selectionBounds.x + selectionBounds.width / 2, selectionBounds.y],
+                    [selectionBounds.x + selectionBounds.width, selectionBounds.y],
+                    [selectionBounds.x + selectionBounds.width, selectionBounds.y + selectionBounds.height / 2],
+                    [selectionBounds.x + selectionBounds.width, selectionBounds.y + selectionBounds.height],
+                    [selectionBounds.x + selectionBounds.width / 2, selectionBounds.y + selectionBounds.height],
+                    [selectionBounds.x, selectionBounds.y + selectionBounds.height],
+                    [selectionBounds.x, selectionBounds.y + selectionBounds.height / 2],
+                  ].map(([hx, hy], idx) => (
+                    <rect
+                      key={idx}
+                      x={hx - 4 / zoom}
+                      y={hy - 4 / zoom}
+                      width={8 / zoom}
+                      height={8 / zoom}
+                      rx={1.5 / zoom}
+                      fill="#FFFFFF"
+                      stroke="#2253C8"
+                      strokeWidth={1.5 / zoom}
+                    />
+                  ))}
+                </g>
+              )}
+            </svg>
+          )}
+
+          {/* Mathematical Measuring Instruments: Ruler, Protractor, Compass */}
+          <InstrumentsOverlay
+            zoom={zoom}
+            ruler={ruler}
+            protractor={protractor}
+            compass={compass}
+            isReadOnly={isReadOnly}
+            onRulerChange={onRulerChange}
+            onProtractorChange={onProtractorChange}
+            onCompassChange={onCompassChange}
+            onDrawProtractorRay={(start, end, includeBaseline, baselineEnd) => {
+              const maxLayer = elements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+              const created: PageElement[] = [];
+              if (includeBaseline && baselineEnd) {
+                created.push(
+                  buildShapeElement({
+                    pageId: page.id,
+                    shapeKind: 'line',
+                    position: {
+                      x: Math.min(start.x, baselineEnd.x),
+                      y: Math.min(start.y, baselineEnd.y),
+                    },
+                    size: {
+                      width: Math.max(1, Math.abs(baselineEnd.x - start.x)),
+                      height: Math.max(1, Math.abs(baselineEnd.y - start.y)),
+                    },
+                    strokeColour: penColour,
+                    fillColour: 'transparent',
+                    strokeWidth: Math.max(2, shapeStrokeWidth),
+                    opacity: 1,
+                    layerOrder: maxLayer + 1,
+                    data: {
+                      x1: start.x,
+                      y1: start.y,
+                      x2: baselineEnd.x,
+                      y2: baselineEnd.y,
+                    },
+                  }),
+                );
+              }
+              created.push(
+                buildShapeElement({
+                  pageId: page.id,
+                  shapeKind: 'arrow',
+                  position: {
+                    x: Math.min(start.x, end.x),
+                    y: Math.min(start.y, end.y),
+                  },
+                  size: {
+                    width: Math.max(1, Math.abs(end.x - start.x)),
+                    height: Math.max(1, Math.abs(end.y - start.y)),
+                  },
+                  strokeColour: penColour,
+                  fillColour: 'transparent',
+                  strokeWidth: Math.max(2, shapeStrokeWidth),
+                  opacity: 1,
+                  layerOrder: maxLayer + created.length + 1,
+                  data: {
+                    x1: start.x,
+                    y1: start.y,
+                    x2: end.x,
+                    y2: end.y,
+                  },
+                }),
+              );
+              onCommitElements(created, 'Draw protractor ray');
+            }}
+            onDrawCompassArc={(center, radiusUnits, startAngleDeg, endAngleDeg) => {
+              const maxLayer = elements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+              const shape = buildShapeElement({
+                pageId: page.id,
+                shapeKind: 'arc',
+                position: { x: center.x - radiusUnits, y: center.y - radiusUnits },
+                size: { width: radiusUnits * 2, height: radiusUnits * 2 },
+                strokeColour: penColour,
+                fillColour: 'transparent',
+                strokeWidth: Math.max(2, shapeStrokeWidth),
+                opacity: 1,
+                layerOrder: maxLayer + 1,
+                data: {
+                  startAngleDeg,
+                  endAngleDeg,
+                },
+              });
+              onCommitShape(shape);
+            }}
+          />
+
+          {/* Eraser size cursor */}
+          <div
+            ref={eraserCursorRef}
+            aria-hidden="true"
+            style={{ display: 'none' }}
+            className="pointer-events-none absolute top-0 left-0 z-[38] rounded-full border-2 border-[#17233F] bg-white/25 ring-1 ring-white/80"
+          />
+
+          {/* Live ruler length readout badge */}
+          <div
+            ref={rulerReadoutRef}
+            aria-hidden="true"
+            style={{ display: 'none' }}
+            className="pointer-events-none absolute top-0 left-0 z-40 rounded-md border border-slate-700 bg-slate-900/90 px-2 py-0.5 text-[11px] font-semibold tabular-nums whitespace-nowrap text-white shadow-sm"
+          />
+
+          {!hasElements && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8">
+              <div className="max-w-sm rounded-lg border border-slate-200/80 bg-white/85 px-5 py-4 text-center shadow-sm backdrop-blur-xs">
+                <p className="text-sm font-medium text-[#17233F]">
+                  {page.title} is blank
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  {isReadOnly
+                    ? 'This tab is read-only while another tab is editing.'
+                    : 'Use a stylus, mouse, or finger to write. Hold Space and drag to pan, or Ctrl+wheel to zoom.'}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
