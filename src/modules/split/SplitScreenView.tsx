@@ -1,0 +1,540 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ArrowUpDown,
+  BookOpen,
+  Columns2,
+  Eye,
+  EyeOff,
+  GripHorizontal,
+  GripVertical,
+  PanelLeftClose,
+  PanelRightClose,
+  PenTool,
+  RotateCcw,
+  Rows2,
+} from 'lucide-react';
+import type { ActiveSplitPane, SplitLayoutConfig } from '../../types/inkdesk';
+
+interface SplitScreenViewProps {
+  layout: SplitLayoutConfig;
+  referenceTitle?: string;
+  boardTitle?: string;
+  referenceNode: React.ReactNode;
+  boardNode: React.ReactNode;
+  onLayoutChange: (patch: Partial<SplitLayoutConfig>) => void;
+  onResetLayout: () => void;
+}
+
+export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
+  layout,
+  referenceTitle,
+  boardTitle,
+  referenceNode,
+  boardNode,
+  onLayoutChange,
+  onResetLayout,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef<boolean>(false);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Track responsive < 900px breakpoint per Day 8 spec
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 900 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 899px)');
+    const update = () => setIsNarrowViewport(mq.matches || window.innerWidth < 900);
+    update();
+    mq.addEventListener?.('change', update);
+    window.addEventListener('resize', update);
+    return () => {
+      mq.removeEventListener?.('change', update);
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+
+  const isSplitMode = layout.viewMode === 'split';
+  const showDesktopSplit =
+    !isNarrowViewport && isSplitMode && layout.collapsedPane === 'none';
+
+  // Which single panel is visible when not showing both panes simultaneously
+  const singleVisiblePane: ActiveSplitPane =
+    layout.viewMode === 'reference'
+      ? 'reference'
+      : layout.viewMode === 'board'
+        ? 'board'
+        : layout.collapsedPane === 'board'
+          ? 'reference'
+          : layout.collapsedPane === 'reference'
+            ? 'board'
+            : layout.activePane;
+
+  const showReferencePane = showDesktopSplit || singleVisiblePane === 'reference';
+  const showBoardPane = showDesktopSplit || singleVisiblePane === 'board';
+
+  const firstPane: ActiveSplitPane = layout.swapped ? 'board' : 'reference';
+  const referenceOrder = layout.swapped ? 3 : 1;
+  const boardOrder = layout.swapped ? 1 : 3;
+
+  const clampedRatio = Math.max(0.2, Math.min(0.8, layout.dividerRatio || 0.48));
+
+  const updateRatioFromClientPos = (clientX: number, clientY: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (layout.orientation === 'horizontal') {
+      if (rect.width <= 40) return;
+      const next = (clientX - rect.left) / rect.width;
+      onLayoutChange({
+        dividerRatio: Math.max(0.2, Math.min(0.8, Math.round(next * 1000) / 1000)),
+      });
+    } else {
+      if (rect.height <= 40) return;
+      const next = (clientY - rect.top) / rect.height;
+      onLayoutChange({
+        dividerRatio: Math.max(0.2, Math.min(0.8, Math.round(next * 1000) / 1000)),
+      });
+    }
+  };
+
+  const handleDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingRef.current = true;
+    setIsDragging(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateRatioFromClientPos(e.clientX, e.clientY);
+  };
+
+  const handleDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    e.preventDefault();
+    updateRatioFromClientPos(e.clientX, e.clientY);
+  };
+
+  const handleDividerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setIsDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const referenceStyle: React.CSSProperties = !showReferencePane
+    ? {}
+    : showDesktopSplit
+      ? firstPane === 'reference'
+        ? {
+            order: referenceOrder,
+            flexBasis: `calc(${(clampedRatio * 100).toFixed(2)}% - 4px)`,
+            flexGrow: 0,
+            flexShrink: 0,
+          }
+        : {
+            order: referenceOrder,
+            flex: '1 1 0%',
+          }
+      : {
+          order: 1,
+          flex: '1 1 0%',
+        };
+
+  const boardStyle: React.CSSProperties = !showBoardPane
+    ? {}
+    : showDesktopSplit
+      ? firstPane === 'board'
+        ? {
+            order: boardOrder,
+            flexBasis: `calc(${(clampedRatio * 100).toFixed(2)}% - 4px)`,
+            flexGrow: 0,
+            flexShrink: 0,
+          }
+        : {
+            order: boardOrder,
+            flex: '1 1 0%',
+          }
+      : {
+          order: 1,
+          flex: '1 1 0%',
+        };
+
+  const firstPct = Math.round(clampedRatio * 100);
+  const secondPct = 100 - firstPct;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ink-desk)]">
+      {/* Split Layout Controls & Narrow (<900px) Reference / Board Switch */}
+      {(isSplitMode || (isNarrowViewport && layout.viewMode !== 'board')) && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs">
+          {isNarrowViewport ? (
+            <div className="flex w-full items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label="Switch active workspace panel"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={singleVisiblePane === 'reference'}
+                  onClick={() =>
+                    onLayoutChange({
+                      viewMode: 'split',
+                      activePane: 'reference',
+                      collapsedPane: 'none',
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
+                    singleVisiblePane === 'reference'
+                      ? 'bg-[var(--ink-accent)] text-white shadow-xs'
+                      : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Reference</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={singleVisiblePane === 'board'}
+                  onClick={() =>
+                    onLayoutChange({
+                      viewMode: 'split',
+                      activePane: 'board',
+                      collapsedPane: 'none',
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
+                    singleVisiblePane === 'board'
+                      ? 'bg-[var(--ink-accent)] text-white shadow-xs'
+                      : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  <PenTool className="h-3.5 w-3.5" />
+                  <span>Board</span>
+                </button>
+              </div>
+              <span className="truncate text-[11px] text-[var(--ink-text-muted)]">
+                Single panel (&lt;900 px)
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Split orientation"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLayoutChange({ orientation: 'horizontal', collapsedPane: 'none' })
+                    }
+                    aria-pressed={layout.orientation === 'horizontal'}
+                    title="Side by side layout"
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap ${
+                      layout.orientation === 'horizontal'
+                        ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
+                        : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                    }`}
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    <span>Side by side</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLayoutChange({ orientation: 'vertical', collapsedPane: 'none' })
+                    }
+                    aria-pressed={layout.orientation === 'vertical'}
+                    title="Top and bottom stacked layout"
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap ${
+                      layout.orientation === 'vertical'
+                        ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
+                        : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                    }`}
+                  >
+                    <Rows2 className="h-3.5 w-3.5" />
+                    <span>Top &amp; bottom</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onLayoutChange({ swapped: !layout.swapped })}
+                  title="Swap Reference and Board panels"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
+                >
+                  {layout.orientation === 'horizontal' ? (
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                  )}
+                  <span>Swap</span>
+                </button>
+
+                <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+                {layout.collapsedPane === 'none' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLayoutChange({
+                          collapsedPane: 'reference',
+                          activePane: 'board',
+                        })
+                      }
+                      title="Collapse Reference panel"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
+                    >
+                      <PanelLeftClose className="h-3.5 w-3.5" />
+                      <span>Hide reference</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLayoutChange({
+                          collapsedPane: 'board',
+                          activePane: 'reference',
+                        })
+                      }
+                      title="Collapse Writing board panel"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
+                    >
+                      <PanelRightClose className="h-3.5 w-3.5" />
+                      <span>Hide board</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onLayoutChange({ collapsedPane: 'none' })}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 px-2.5 py-1 font-semibold text-[var(--ink-accent)] whitespace-nowrap"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>
+                      Show {layout.collapsedPane === 'reference' ? 'Reference' : 'Board'} panel
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onResetLayout}
+                  title="Restore default 50/50 side-by-side layout"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Restore default</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] text-[var(--ink-text-muted)] tabular-nums">
+                {showDesktopSplit && (
+                  <span>
+                    {firstPane === 'reference' ? 'Reference' : 'Board'} {firstPct}% ·{' '}
+                    {firstPane === 'reference' ? 'Board' : 'Reference'} {secondPct}%
+                  </span>
+                )}
+                {showDesktopSplit && <span aria-hidden="true">·</span>}
+                <span className="font-medium text-[var(--ink-text)]">
+                  Active: {layout.activePane === 'reference' ? 'Reference' : 'Writing board'}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Split / Single Container (Stable panel mounts preserve scroll, zoom & undo) */}
+      <div
+        ref={containerRef}
+        className={`relative flex min-h-0 flex-1 overflow-hidden ${
+          showDesktopSplit
+            ? layout.orientation === 'horizontal'
+              ? 'flex-row p-1.5 gap-0'
+              : 'flex-col p-1.5 gap-0'
+            : 'flex-col'
+        } ${isDragging ? 'select-none' : ''}`}
+      >
+        {/* Reference Pane Slot */}
+        <div
+          key="split-reference-slot"
+          style={referenceStyle}
+          onPointerDownCapture={() => {
+            if (layout.activePane !== 'reference') {
+              onLayoutChange({ activePane: 'reference' });
+            }
+          }}
+          onFocusCapture={() => {
+            if (layout.activePane !== 'reference') {
+              onLayoutChange({ activePane: 'reference' });
+            }
+          }}
+          aria-hidden={!showReferencePane}
+          inert={!showReferencePane ? true : undefined}
+          className={
+            !showReferencePane
+              ? 'pointer-events-none absolute inset-0 -z-10 flex min-h-0 min-w-0 flex-col overflow-hidden opacity-0'
+              : `flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                  showDesktopSplit
+                    ? layout.activePane === 'reference'
+                      ? 'rounded-lg border-2 border-[var(--ink-accent)] shadow-sm'
+                      : 'rounded-lg border border-[var(--ink-border)]'
+                    : ''
+                }`
+          }
+        >
+          {showDesktopSplit && (
+            <div
+              className={`flex h-6 shrink-0 items-center justify-between border-b px-2.5 text-[11px] ${
+                layout.activePane === 'reference'
+                  ? 'border-[var(--ink-accent)]/30 bg-[var(--ink-accent)]/10 font-semibold text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text-muted)]'
+              }`}
+            >
+              <span className="truncate">
+                Reference{referenceTitle ? ` · ${referenceTitle}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onLayoutChange({ collapsedPane: 'reference', activePane: 'board' })
+                }
+                title="Collapse Reference panel"
+                aria-label="Collapse Reference panel"
+                className="rounded p-0.5 hover:bg-black/10"
+              >
+                <EyeOff className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {referenceNode}
+          </div>
+        </div>
+
+        {/* Draggable Divider (Desktop Split Only) */}
+        {showDesktopSplit && (
+          <div
+            role="separator"
+            aria-orientation={layout.orientation === 'horizontal' ? 'vertical' : 'horizontal'}
+            aria-label="Resize split panels"
+            aria-valuemin={20}
+            aria-valuemax={80}
+            aria-valuenow={firstPct}
+            tabIndex={0}
+            onPointerDown={handleDividerPointerDown}
+            onPointerMove={handleDividerPointerMove}
+            onPointerUp={handleDividerPointerUp}
+            onPointerCancel={handleDividerPointerUp}
+            onDoubleClick={() => onLayoutChange({ dividerRatio: 0.5 })}
+            onKeyDown={(e) => {
+              const step = 0.04;
+              if (
+                (layout.orientation === 'horizontal' && e.key === 'ArrowLeft') ||
+                (layout.orientation === 'vertical' && e.key === 'ArrowUp')
+              ) {
+                e.preventDefault();
+                onLayoutChange({ dividerRatio: Math.max(0.2, clampedRatio - step) });
+              } else if (
+                (layout.orientation === 'horizontal' && e.key === 'ArrowRight') ||
+                (layout.orientation === 'vertical' && e.key === 'ArrowDown')
+              ) {
+                e.preventDefault();
+                onLayoutChange({ dividerRatio: Math.min(0.8, clampedRatio + step) });
+              }
+            }}
+            style={{ order: 2, touchAction: 'none' }}
+            title="Drag to resize · Double-click to reset to 50/50"
+            className={`group flex shrink-0 items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] ${
+              layout.orientation === 'horizontal'
+                ? 'w-2 cursor-col-resize'
+                : 'h-2 cursor-row-resize'
+            }`}
+          >
+            <div
+              className={`flex items-center justify-center rounded-full transition-colors ${
+                isDragging
+                  ? 'bg-[var(--ink-accent)] text-white'
+                  : 'bg-[var(--ink-border)] text-[var(--ink-text-muted)] group-hover:bg-[var(--ink-accent)] group-hover:text-white'
+              } ${layout.orientation === 'horizontal' ? 'h-12 w-1.5' : 'h-1.5 w-12'}`}
+            >
+              {layout.orientation === 'horizontal' ? (
+                <GripVertical className="h-3 w-3" />
+              ) : (
+                <GripHorizontal className="h-3 w-3" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Writing Board Pane Slot */}
+        <div
+          key="split-board-slot"
+          style={boardStyle}
+          onPointerDownCapture={() => {
+            if (layout.activePane !== 'board') {
+              onLayoutChange({ activePane: 'board' });
+            }
+          }}
+          onFocusCapture={() => {
+            if (layout.activePane !== 'board') {
+              onLayoutChange({ activePane: 'board' });
+            }
+          }}
+          aria-hidden={!showBoardPane}
+          inert={!showBoardPane ? true : undefined}
+          className={
+            !showBoardPane
+              ? 'pointer-events-none absolute inset-0 -z-10 flex min-h-0 min-w-0 flex-col overflow-hidden opacity-0'
+              : `flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                  showDesktopSplit
+                    ? layout.activePane === 'board'
+                      ? 'rounded-lg border-2 border-[var(--ink-accent)] shadow-sm'
+                      : 'rounded-lg border border-[var(--ink-border)]'
+                    : ''
+                }`
+          }
+        >
+          {showDesktopSplit && (
+            <div
+              className={`flex h-6 shrink-0 items-center justify-between border-b px-2.5 text-[11px] ${
+                layout.activePane === 'board'
+                  ? 'border-[var(--ink-accent)]/30 bg-[var(--ink-accent)]/10 font-semibold text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text-muted)]'
+              }`}
+            >
+              <span className="truncate">
+                Writing board{boardTitle ? ` · ${boardTitle}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onLayoutChange({ collapsedPane: 'board', activePane: 'reference' })
+                }
+                title="Collapse Writing board panel"
+                aria-label="Collapse Writing board panel"
+                className="rounded p-0.5 hover:bg-black/10"
+              >
+                <EyeOff className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {boardNode}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

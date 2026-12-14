@@ -127,3 +127,10 @@ export function applyThemeToDocument(
   }
   return () => {};
 }
+
+export function applyInterfaceFontSize(sizePx?: number): void {
+  if (typeof document === 'undefined') return;
+  const safe = Math.max(14, Math.min(18, Math.round(sizePx ?? 14)));
+  document.documentElement.style.fontSize = `${safe}px`;
+}
+

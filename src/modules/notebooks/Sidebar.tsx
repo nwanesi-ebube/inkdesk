@@ -176,6 +176,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         else if (el.type === 'equation' && el.latex) parts.push(el.latex);
         else if (el.type === 'bookmark' && el.label) parts.push(el.label);
         else if (el.type === 'table') parts.push(el.rows.flat().join(' '));
+        else if (el.type === 'media' && el.title) parts.push(el.title);
+        else if (el.type === 'attachment' && el.fileName) parts.push(el.fileName);
+        else if (el.type === 'printout' && el.label) parts.push(el.label);
+        else if (el.type === 'image' && el.title) parts.push(el.title);
       }
       if (parts.length > 0) {
         map.set(pageId, parts.join('\n'));

@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
   BookOpen,
   Check,
   ChevronDown,
   Clock,
+  Columns2,
   Compass as CompassIcon,
   Copy,
+  Download,
   Eraser,
   Expand,
   FilePenLine,
@@ -16,6 +19,7 @@ import {
   Hand,
   Highlighter,
   History,
+  Keyboard,
   Lasso,
   LayoutGrid,
   LayoutList,
@@ -23,11 +27,14 @@ import {
   Lock,
   Maximize2,
   Menu,
+  Minus,
   MousePointer2,
   PanelLeftOpen,
   Pen,
   Pencil,
   Pointer,
+  Presentation,
+  Printer,
   Redo2,
   Ruler as RulerIcon,
   Scissors,
@@ -42,6 +49,10 @@ import {
   Type,
   Undo2,
   Ungroup,
+  Upload,
+  User,
+  Video,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -68,6 +79,8 @@ import type {
   ActiveCanvasTool,
   ActiveMenu,
   AppSettings,
+  Asset,
+  AttachmentElement,
   BookmarkElement,
   CompassState,
   EquationElement,
@@ -75,7 +88,12 @@ import type {
   EraserTarget,
   FavouritePenPreset,
   FingerAction,
+  FloatingToolbarConfig,
+  ImageElement,
   InterfaceDensity,
+  InterfaceFontSize,
+  LessonWorkspace,
+  MediaElement,
   Notebook,
   Page,
   PageBreakElement,
@@ -89,20 +107,38 @@ import type {
   PaperPattern,
   PenToolKind,
   Point2D,
+  PrintoutElement,
   ProtractorState,
+  ReferenceTab,
   RulerState,
   SaveStatus,
   Section,
   SelectionMode,
   ShapeElement,
   ShapeKind,
+  SplitLayoutConfig,
+  SplitViewMode,
   StrokeElement,
   TextElement,
   ThemePreset,
 } from '../../types/inkdesk';
 import { PageCanvas, type PageCanvasFitMetrics } from '../canvas/PageCanvas';
 import { PageTabsBar } from '../canvas/PageTabsBar';
+import type { BackupImportResult } from '../importExport/backupService';
+import { ExportModal, type ExportFormat, type ExportScope } from '../importExport/ExportModal';
+import { printPageEntries } from '../importExport/exportService';
+import { ImportModal } from '../importExport/ImportModal';
+import { DocumentPreviewModal } from '../insert/DocumentPreviewModal';
+import {
+  buildTipTapTableDocFromCells,
+  classifyDocumentFile,
+  parseExcelWorkbook,
+  parseWordDocx,
+} from '../insert/documentParsers';
+import { ImageCropModal } from '../insert/ImageCropModal';
 import { InsertRibbon } from '../insert/InsertRibbon';
+import { PdfInsertChoiceModal } from '../insert/PdfInsertChoiceModal';
+import { RecorderModal } from '../insert/RecorderModal';
 import { getPageDimensions, isDarkColour } from '../ink/inkRenderer';
 import {
   AddElementsCommand,
@@ -110,16 +146,54 @@ import {
   PerPageUndoManager,
   ReplaceElementsCommand,
 } from '../ink/undoManager';
+import { inspectPdfBlob, registerPdfDocumentRecord } from '../pdf/pdfEngine';
+import type { PdfUndoBridge } from '../pdf/PdfDocumentViewer';
+import { getReferenceKindForAsset, ReferenceViewer } from '../pdf/ReferenceViewer';
+import {
+  captureReferencePageStates,
+  deleteLessonWorkspace,
+  listLessons,
+  renameLessonWorkspace,
+  restoreReferencePageStates,
+  saveLessonWorkspace,
+} from '../split/lessonRepository';
+import { LessonWorkspacesModal } from '../split/LessonWorkspacesModal';
+import { SplitScreenView } from '../split/SplitScreenView';
 import {
   cloneElementsWithOffset,
   getElementsBounds,
   scaleElementsFromBounds,
 } from '../shapes/selectionEngine';
 import { Sidebar } from '../notebooks/Sidebar';
-import { applyThemeToDocument, THEME_PRESETS } from '../settings/theme';
+import { SettingsModal, type SettingsTab } from '../settings/SettingsModal';
 import {
-  createDefaultPaper,
+  isTypingTarget,
+  matchesShortcutEvent,
+  resolveShortcuts,
+} from '../settings/shortcuts';
+import {
+  applyInterfaceFontSize,
+  applyThemeToDocument,
+  THEME_PRESETS,
+} from '../settings/theme';
+import {
+  estimateStorageHealth,
+  getAssetById,
+  getFileExtension,
+  inferMimeType,
+  isSupportedAudioFile,
+  isSupportedImageFile,
+  isSupportedVideoFile,
+  saveFileAsAsset,
+  validateImageBlob,
+  validateMediaBlob,
+} from '../storage/assetManager';
+import {
+  createDefaultFloatingToolbar,
   createDefaultSettings,
+  createDefaultSplitLayout,
+  createDefaultTeachingDefaults,
+  createDefaultWorkspaceDefaults,
   createNewNotebook,
   createNewPage,
   createNewSection,
@@ -128,6 +202,9 @@ import {
   storageRepository,
 } from '../storage/repository';
 import { TabLockManager } from '../storage/tabLock';
+import { ScreenRecorderBar } from '../teaching/ScreenRecorderBar';
+import { isScreenRecordingSupported } from '../teaching/screenRecorder';
+import { TeachingModeBar } from '../teaching/TeachingModeBar';
 import { TemplateGalleryModal } from '../templates/TemplateGalleryModal';
 import { getTemplateById } from '../templates/templatesEngine';
 import { EquationModal } from '../text/EquationModal';
@@ -138,6 +215,7 @@ import {
   createTableDocJson,
   extractPlainTextFromJson,
 } from '../text/tiptapExtensions';
+import { FloatingToolbar } from '../toolbar/FloatingToolbar';
 import { ClearPageDialog, ConfirmDialog, type ClearScope } from './ConfirmDialog';
 import { RecycleBinModal } from './RecycleBinModal';
 
@@ -271,6 +349,61 @@ export const InkdeskWorkspace: React.FC = () => {
     onUndo?: () => void;
   } | null>(null);
 
+  // Day 6: Media, audio/video recording, PDF printouts, document previews & storage safety
+  const [recorderModal, setRecorderModal] = useState<{
+    open: boolean;
+    mode: 'audio' | 'video';
+  }>({ open: false, mode: 'audio' });
+  const [croppingImage, setCroppingImage] = useState<ImageElement | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentElement | null>(null);
+  const [pendingPdfChoice, setPendingPdfChoice] = useState<{
+    assetId: string;
+    fileName: string;
+    mimeType: string;
+    byteSize: number;
+    pageCount: number;
+    atPt?: Point2D;
+  } | null>(null);
+  const [fileProgress, setFileProgress] = useState<{
+    label: string;
+    percent: number;
+  } | null>(null);
+  const [fileErrorModal, setFileErrorModal] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+
+  // Day 8: Split Screen & Lesson Workspaces
+  const [lessons, setLessons] = useState<LessonWorkspace[]>([]);
+  const [lessonsModalOpen, setLessonsModalOpen] = useState(false);
+  const [lessonRestoreNonce, setLessonRestoreNonce] = useState(0);
+  const [pdfUndoBridge, setPdfUndoBridge] = useState<PdfUndoBridge | null>(null);
+
+  // Day 9: Floating Toolbar, Fullscreen / Teaching Mode & Screen Recording
+  const [teachingMode, setTeachingMode] = useState(false);
+  const wasNativeFullscreenRef = useRef(false);
+  const preTeachingZoomRef = useRef<{ pageId: string; zoom: number } | null>(null);
+  const fitMetricsRef = useRef<PageCanvasFitMetrics>(fitMetrics);
+  useEffect(() => {
+    fitMetricsRef.current = fitMetrics;
+  }, [fitMetrics]);
+  const [screenRecorderOpen, setScreenRecorderOpen] = useState(false);
+  const [isPenDown, setIsPenDown] = useState(false);
+  const screenRecordingSupported = useMemo(() => isScreenRecordingSupported(), []);
+
+  // Day 10: Export, Import, Printing & Full Settings
+  const [exportModalState, setExportModalState] = useState<{
+    open: boolean;
+    scope: ExportScope;
+    format: ExportFormat;
+  }>({ open: false, scope: 'page', format: 'pdf' });
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [settingsModalState, setSettingsModalState] = useState<{
+    open: boolean;
+    tab: SettingsTab;
+  }>({ open: false, tab: 'appearance' });
+
   // Autosave machinery
   const pendingRef = useRef<PendingChanges>(createEmptyPending());
   const autosaveTimerRef = useRef<number | null>(null);
@@ -282,15 +415,24 @@ export const InkdeskWorkspace: React.FC = () => {
     isReadOnlyRef.current = isReadOnly;
   }, [isReadOnly]);
 
-  // Apply theme whenever settings.theme or customAccent changes
+  // Apply theme and accessible interface font size (>= 14 px) whenever settings change
   useEffect(() => {
     return applyThemeToDocument(settings.theme, settings.customAccent);
   }, [settings.theme, settings.customAccent]);
 
-  // Track browser fullscreen state
+  useEffect(() => {
+    applyInterfaceFontSize(settings.interfaceFontSizePx);
+  }, [settings.interfaceFontSizePx]);
+
+  // Track browser fullscreen state (Esc in native fullscreen exits Teaching Mode cleanly)
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (!fs && wasNativeFullscreenRef.current) {
+        wasNativeFullscreenRef.current = false;
+        setTeachingMode(false);
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
@@ -420,6 +562,9 @@ export const InkdeskWorkspace: React.FC = () => {
         activePgId = activePgs[0]?.id ?? null;
       }
 
+      const loadedLessons = await listLessons();
+      setLessons(loadedLessons);
+
       setSettings({
         ...snap.settings,
         activeNotebookId: activeNbId,
@@ -427,6 +572,9 @@ export const InkdeskWorkspace: React.FC = () => {
         activePageId: activePgId,
       });
       setSaveStatus({ kind: 'saved', message: 'Saved', lastSavedAt: Date.now() });
+      void estimateStorageHealth().then((health) => {
+        if (health.warningMessage) setStorageWarning(health.warningMessage);
+      });
     } catch (err) {
       setLoadError(formatStorageError(err));
     } finally {
@@ -606,10 +754,107 @@ export const InkdeskWorkspace: React.FC = () => {
     [scheduleSave],
   );
 
+  const splitLayout: SplitLayoutConfig = useMemo(
+    () => ({
+      ...createDefaultSplitLayout(),
+      ...(settings.splitLayout ?? {}),
+    }),
+    [settings.splitLayout],
+  );
+
+  const updateSplitLayout = useCallback(
+    (patch: Partial<SplitLayoutConfig>) => {
+      setSettings((prev) => {
+        const current: SplitLayoutConfig = {
+          ...createDefaultSplitLayout(),
+          ...(prev.splitLayout ?? {}),
+        };
+        const nextLayout: SplitLayoutConfig = { ...current, ...patch };
+        const next: AppSettings = {
+          ...prev,
+          splitLayout: nextLayout,
+          referenceViewerOpen: nextLayout.viewMode === 'reference',
+        };
+        if (!isReadOnlyRef.current) {
+          pendingRef.current.settings = next;
+          scheduleSave();
+        }
+        return next;
+      });
+    },
+    [scheduleSave],
+  );
+
+  const floatingToolbarConfig: FloatingToolbarConfig = useMemo(
+    () => ({
+      ...createDefaultFloatingToolbar(),
+      ...(settings.floatingToolbar ?? {}),
+    }),
+    [settings.floatingToolbar],
+  );
+
+  const updateFloatingToolbar = useCallback(
+    (patch: Partial<FloatingToolbarConfig>) => {
+      setSettings((prev) => {
+        const current: FloatingToolbarConfig = {
+          ...createDefaultFloatingToolbar(),
+          ...(prev.floatingToolbar ?? {}),
+        };
+        const next: AppSettings = {
+          ...prev,
+          floatingToolbar: { ...current, ...patch },
+        };
+        if (!isReadOnlyRef.current) {
+          pendingRef.current.settings = next;
+          scheduleSave();
+        }
+        return next;
+      });
+    },
+    [scheduleSave],
+  );
+
+  const isReferenceUndoActive =
+    splitLayout.viewMode === 'reference' ||
+    (splitLayout.viewMode === 'split' &&
+      (splitLayout.collapsedPane === 'board' ||
+        (splitLayout.collapsedPane === 'none' && splitLayout.activePane === 'reference')));
+
+  const workspaceDefaults = useMemo(
+    () => ({
+      ...createDefaultWorkspaceDefaults(),
+      ...(settings.workspaceDefaults ?? {}),
+    }),
+    [settings.workspaceDefaults],
+  );
+
+  const teachingDefaults = useMemo(
+    () => ({
+      ...createDefaultTeachingDefaults(),
+      ...(settings.teachingDefaults ?? {}),
+    }),
+    [settings.teachingDefaults],
+  );
+
+  const buildDefaultPage = useCallback(
+    (sectionId: string, title: string, order: number): Page => ({
+      ...createNewPage(sectionId, title, order, { ...workspaceDefaults.paper }),
+      size: workspaceDefaults.pageSize,
+      orientation: workspaceDefaults.orientation,
+      customWidth: workspaceDefaults.customWidth,
+      customHeight: workspaceDefaults.customHeight,
+    }),
+    [workspaceDefaults],
+  );
+
   const getViewport = useCallback(
     (pageId: string): PageViewportState =>
-      viewports[pageId] ?? { scrollLeft: 0, scrollTop: 0, zoom: 1 },
-    [viewports],
+      viewports[pageId] ?? {
+        scrollLeft: 0,
+        scrollTop: 0,
+        zoom: workspaceDefaults.defaultZoom || 1,
+      },
+    [viewports, workspaceDefaults.defaultZoom],
   );
 
   const handleViewportChange = useCallback(
@@ -617,12 +862,16 @@ export const InkdeskWorkspace: React.FC = () => {
       setViewports((prev) => ({
         ...prev,
         [pageId]: {
-          ...(prev[pageId] ?? { scrollLeft: 0, scrollTop: 0, zoom: 1 }),
+          ...(prev[pageId] ?? {
+            scrollLeft: 0,
+            scrollTop: 0,
+            zoom: workspaceDefaults.defaultZoom || 1,
+          }),
           ...patch,
         },
       }));
     },
-    [],
+    [workspaceDefaults.defaultZoom],
   );
 
   const pushRecentId = useCallback(
@@ -774,7 +1023,7 @@ export const InkdeskWorkspace: React.FC = () => {
     const maxOrder = activeNotebooks.reduce((m, n) => Math.max(m, n.order), -1);
     const nb = createNewNotebook(title, maxOrder + 1);
     const sec = createNewSection(nb.id, 'General Notes', 0);
-    const pg = createNewPage(sec.id, 'Page 1', 0);
+    const pg = buildDefaultPage(sec.id, 'Page 1', 0);
 
     setNotebooks((prev) => [...prev, nb]);
     setSections((prev) => [...prev, sec]);
@@ -893,7 +1142,7 @@ export const InkdeskWorkspace: React.FC = () => {
     if (isReadOnly || !activeNotebook) return;
     const maxOrder = activeSections.reduce((m, s) => Math.max(m, s.order), -1);
     const sec = createNewSection(activeNotebook.id, title, maxOrder + 1);
-    const pg = createNewPage(sec.id, 'Page 1', 0);
+    const pg = buildDefaultPage(sec.id, 'Page 1', 0);
 
     setSections((prev) => [...prev, sec]);
     setPages((prev) => [...prev, pg]);
@@ -993,25 +1242,25 @@ export const InkdeskWorkspace: React.FC = () => {
     scheduleSave();
   };
 
-  // Page CRUD (adds after active page, inherits current paper/size/orientation/template)
+  // Page CRUD (adds after active page, inherits current paper/size/orientation/template or workspace defaults)
   const handleAddPageAfterActive = useCallback(() => {
     if (isReadOnly || !activeSection) return;
     const insertAt = activePage
       ? activePages.findIndex((p) => p.id === activePage.id) + 1
       : activePages.length;
-    const paperCopy = activePage ? { ...activePage.paper } : createDefaultPaper();
     const newNumber = activePages.length + 1;
-    const basePg = createNewPage(activeSection.id, `Page ${newNumber}`, insertAt, paperCopy);
     const newPg: Page = activePage
       ? {
-          ...basePg,
+          ...createNewPage(activeSection.id, `Page ${newNumber}`, insertAt, {
+            ...activePage.paper,
+          }),
           size: activePage.size,
           customWidth: activePage.customWidth,
           customHeight: activePage.customHeight,
           orientation: activePage.orientation,
           template: activePage.template,
         }
-      : basePg;
+      : buildDefaultPage(activeSection.id, `Page ${newNumber}`, insertAt);
 
     const updatedSectionPages = [...activePages];
     updatedSectionPages.splice(insertAt, 0, newPg);
@@ -1031,7 +1280,16 @@ export const InkdeskWorkspace: React.FC = () => {
       activePageId: newPg.id,
       recentPageIds: pushRecentId(settings.recentPageIds, newPg.id),
     });
-  }, [activePage, activePages, activeSection, isReadOnly, pushRecentId, settings.recentPageIds, updateSettings]);
+  }, [
+    activePage,
+    activePages,
+    activeSection,
+    buildDefaultPage,
+    isReadOnly,
+    pushRecentId,
+    settings.recentPageIds,
+    updateSettings,
+  ]);
 
   const handleRenamePage = (pageId: string, newTitle: string) => {
     if (isReadOnly) return;
@@ -2447,17 +2705,193 @@ export const InkdeskWorkspace: React.FC = () => {
     }
   };
 
-  const handleToggleFullscreen = async () => {
+  const handleApplyWorkspaceDefaultsToActivePage = useCallback(() => {
+    if (isReadOnly || !activePage) return;
+    const now = Date.now();
+    const updated: Page = {
+      ...activePage,
+      size: workspaceDefaults.pageSize,
+      orientation: workspaceDefaults.orientation,
+      customWidth: workspaceDefaults.customWidth ?? activePage.customWidth,
+      customHeight: workspaceDefaults.customHeight ?? activePage.customHeight,
+      paper: { ...workspaceDefaults.paper },
+      updatedAt: now,
+    };
+    setPages((prev) => prev.map((p) => (p.id === activePage.id ? updated : p)));
+    pendingRef.current.pages.set(updated.id, updated);
+    handleViewportChange(activePage.id, { zoom: workspaceDefaults.defaultZoom || 1 });
+    updateSplitLayout({
+      orientation: workspaceDefaults.splitOrientation,
+      dividerRatio: workspaceDefaults.splitDividerRatio,
+    });
+    const inkPatch = getAutoContrastInkPatch(updated.paper.colour);
+    if (Object.keys(inkPatch).length > 0) {
+      updateSettings(inkPatch);
+    } else {
+      scheduleSave();
+    }
+    setUndoToast({
+      message: 'Applied workspace defaults to the current page.',
+    });
+  }, [
+    activePage,
+    getAutoContrastInkPatch,
+    handleViewportChange,
+    isReadOnly,
+    scheduleSave,
+    updateSettings,
+    updateSplitLayout,
+    workspaceDefaults,
+  ]);
+
+  const handleQuickPrintActivePage = useCallback(async () => {
+    if (!activePage) return;
+    flushAllPendingTextEdits();
     try {
-      if (!document.fullscreenElement) {
+      await printPageEntries([{ page: activePage, elements: activePageElements }], {
+        title: `${activeNotebook?.title ?? 'Notebook'} — ${activePage.title}`,
+        includeBackground: true,
+      });
+    } catch (err) {
+      setFileErrorModal({
+        title: 'Could not prepare print layout',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Inkdesk could not render this page for printing.',
+      });
+    }
+  }, [
+    activeNotebook?.title,
+    activePage,
+    activePageElements,
+    flushAllPendingTextEdits,
+  ]);
+
+  const handleBackupCompleted = useCallback(
+    (timestamp: number, filename: string) => {
+      updateSettings({
+        lastBackupAt: timestamp,
+        backupReminderDismissedAt: null,
+      });
+      setUndoToast({
+        message: `Saved notebook backup “${filename}”.`,
+      });
+    },
+    [updateSettings],
+  );
+
+  const handleBackupImported = useCallback(
+    (result: BackupImportResult) => {
+      setNotebooks((prev) => [...prev, result.notebook]);
+      setSections((prev) => [...prev, ...result.sections]);
+      setPages((prev) => [...prev, ...result.pages]);
+      if (result.elements.length > 0) {
+        setElements((prev) => {
+          const next = [...prev, ...result.elements];
+          elementsRef.current = next;
+          return next;
+        });
+      }
+      if (result.lessons.length > 0) {
+        setLessons((prev) => [...prev, ...result.lessons]);
+      }
+
+      const firstSec = [...result.sections].sort((a, b) => a.order - b.order)[0] ?? null;
+      const firstPage = firstSec
+        ? [...result.pages]
+            .filter((p) => p.sectionId === firstSec.id)
+            .sort((a, b) => a.order - b.order)[0] ?? result.pages[0] ?? null
+        : result.pages[0] ?? null;
+
+      updateSettings({
+        activeNotebookId: result.notebook.id,
+        activeSectionId: firstSec?.id ?? null,
+        activePageId: firstPage?.id ?? null,
+        recentPageIds: pushRecentId(settings.recentPageIds, firstPage?.id),
+      });
+      setUndoToast({
+        message: `Imported backup copy “${result.notebook.title}” (${result.counts.pages} pages, ${result.counts.assets} assets).`,
+      });
+    },
+    [pushRecentId, settings.recentPageIds, updateSettings],
+  );
+
+  const tryNativeFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenEnabled && !document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+        wasNativeFullscreenRef.current = true;
       }
     } catch {
-      setUndoToast({
-        message: 'Browser full screen is restricted inside embedded frames.',
+      wasNativeFullscreenRef.current = false;
+    }
+  }, []);
+
+  const enterTeachingMode = useCallback(async () => {
+    if (activePage) {
+      const currZoom = getViewport(activePage.id).zoom;
+      preTeachingZoomRef.current = { pageId: activePage.id, zoom: currZoom };
+    }
+    setTeachingMode(true);
+    if (teachingDefaults.showFloatingToolbarOnEnter && !floatingToolbarConfig.visible) {
+      updateFloatingToolbar({ visible: true });
+    }
+    if (teachingDefaults.defaultPointerTool === 'laser' || teachingDefaults.defaultPointerTool === 'pointer') {
+      updateSettings({ activeTool: teachingDefaults.defaultPointerTool });
+    }
+    if (activePage && teachingDefaults.defaultBoardPaper === 'graph') {
+      handlePaperConfigChange({
+        pattern: 'engineering',
+        spacing: Math.round(2 * UNITS_PER_MM * 100) / 100,
+        colour: '#FFFFFF',
+        lineColour: '#94A3B8',
+        lineOpacity: 0.85,
       });
+    } else if (activePage && teachingDefaults.defaultBoardPaper === 'whiteboard') {
+      handlePaperConfigChange({
+        pattern: 'blank',
+        colour: '#FFFFFF',
+      });
+    }
+    await tryNativeFullscreen();
+    if (activePage && teachingDefaults.autoFitOnEnter) {
+      const targetId = activePage.id;
+      window.setTimeout(() => {
+        const bestFit = Math.max(1, fitMetricsRef.current.fitPageZoom);
+        handleViewportChange(targetId, { zoom: Math.round(bestFit * 100) / 100 });
+      }, 120);
+    }
+  }, [
+    activePage,
+    floatingToolbarConfig.visible,
+    getViewport,
+    handlePaperConfigChange,
+    handleViewportChange,
+    teachingDefaults,
+    tryNativeFullscreen,
+    updateFloatingToolbar,
+    updateSettings,
+  ]);
+
+  const exitTeachingMode = useCallback(() => {
+    wasNativeFullscreenRef.current = false;
+    setTeachingMode(false);
+    const savedZoom = preTeachingZoomRef.current;
+    preTeachingZoomRef.current = null;
+    if (savedZoom) {
+      handleViewportChange(savedZoom.pageId, { zoom: savedZoom.zoom });
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [handleViewportChange]);
+
+  const handleToggleFullscreen = async () => {
+    if (teachingMode || document.fullscreenElement) {
+      exitTeachingMode();
+    } else {
+      await enterTeachingMode();
     }
   };
 
@@ -2495,82 +2929,193 @@ export const InkdeskWorkspace: React.FC = () => {
     updateSettings({ favouritePens: nextList });
   };
 
-  // Global keyboard shortcuts (Undo/Redo, Cut/Copy/Paste/Duplicate/Group/Delete + PageUp/PageDown)
+  // Global keyboard shortcuts (customizable, single-letter disabled while typing, active-panel undo/redo)
   useEffect(() => {
+    const shortcuts = resolveShortcuts(settings.shortcuts);
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isTyping =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        target?.isContentEditable;
-      if (isTyping) return;
+      if (e.defaultPrevented) return;
+      if (isTypingTarget(e.target)) return;
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === 'z' && !e.shiftKey) {
+      // PageUp / PageDown presentation navigation (always active in Teaching Mode or Board mode)
+      if ((teachingMode || !isReferenceUndoActive) && activePage) {
+        if (e.key === 'PageUp') {
           e.preventDefault();
-          handleUndo();
+          const idx = activePages.findIndex((p) => p.id === activePage.id);
+          if (idx > 0) selectPage(activePages[idx - 1].id);
           return;
         }
-        if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (e.key === 'PageDown') {
           e.preventDefault();
-          handleRedo();
-          return;
-        }
-        if (key === 'c') {
-          e.preventDefault();
-          handleCopySelection();
-          return;
-        }
-        if (key === 'x') {
-          e.preventDefault();
-          handleCutSelection();
-          return;
-        }
-        if (key === 'v') {
-          e.preventDefault();
-          handlePasteSelection();
-          return;
-        }
-        if (key === 'd') {
-          e.preventDefault();
-          handleDuplicateSelection();
-          return;
-        }
-        if (key === 'g' && !e.shiftKey) {
-          e.preventDefault();
-          handleGroupSelection();
-          return;
-        }
-        if (key === 'g' && e.shiftKey) {
-          e.preventDefault();
-          handleUngroupSelection();
+          const idx = activePages.findIndex((p) => p.id === activePage.id);
+          if (idx >= 0 && idx < activePages.length - 1) {
+            selectPage(activePages[idx + 1].id);
+          }
           return;
         }
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+      if (e.key === 'Escape') {
+        if (selectedIds.length > 0) {
+          setSelectedIds([]);
+          return;
+        }
+        if (teachingMode) {
+          e.preventDefault();
+          exitTeachingMode();
+          return;
+        }
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.toggleFloatingToolbar)) {
+        e.preventDefault();
+        updateFloatingToolbar({ visible: !floatingToolbarConfig.visible });
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.toggleSidebar)) {
+        e.preventDefault();
+        updateSettings({ sidebarOpen: !settings.sidebarOpen });
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.exportModal)) {
+        e.preventDefault();
+        setExportModalState({ open: true, scope: 'page', format: 'pdf' });
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.printPage)) {
+        e.preventDefault();
+        void handleQuickPrintActivePage();
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.openSettings)) {
+        e.preventDefault();
+        setSettingsModalState({ open: true, tab: 'appearance' });
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.teachingMode)) {
+        e.preventDefault();
+        if (teachingMode) exitTeachingMode();
+        else void enterTeachingMode();
+        return;
+      }
+
+      if (isReferenceUndoActive) {
+        if (matchesShortcutEvent(e, shortcuts.undo)) {
+          if (pdfUndoBridge?.canUndo) {
+            e.preventDefault();
+            pdfUndoBridge.undo();
+          }
+          return;
+        }
+        if (
+          matchesShortcutEvent(e, shortcuts.redo) ||
+          ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && e.shiftKey)
+        ) {
+          if (pdfUndoBridge?.canRedo) {
+            e.preventDefault();
+            pdfUndoBridge.redo();
+          }
+          return;
+        }
+        return;
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.undo)) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (
+        matchesShortcutEvent(e, shortcuts.redo) ||
+        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && e.shiftKey)
+      ) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.copy)) {
+        e.preventDefault();
+        handleCopySelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.cut)) {
+        e.preventDefault();
+        handleCutSelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.paste)) {
+        e.preventDefault();
+        handlePasteSelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.duplicate)) {
+        e.preventDefault();
+        handleDuplicateSelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.group)) {
+        e.preventDefault();
+        handleGroupSelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.ungroup)) {
+        e.preventDefault();
+        handleUngroupSelection();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.newPage)) {
+        e.preventDefault();
+        handleAddPageAfterActive();
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolPen)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'pen' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolHighlighter)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'highlighter' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolEraser)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'eraser' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolSelect)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'select' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolText)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'text' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolShape)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'shape' });
+        return;
+      }
+      if (matchesShortcutEvent(e, shortcuts.toolLaser)) {
+        e.preventDefault();
+        updateSettings({ activeTool: 'laser' });
+        return;
+      }
+
+      if (
+        (matchesShortcutEvent(e, shortcuts.deleteSelection) ||
+          e.key === 'Delete' ||
+          e.key === 'Backspace') &&
+        selectedIds.length > 0
+      ) {
         e.preventDefault();
         handleDeleteSelection();
-        return;
-      }
-
-      if (e.key === 'Escape' && selectedIds.length > 0) {
-        setSelectedIds([]);
-        return;
-      }
-
-      if (e.key === 'PageUp' && activePage) {
-        e.preventDefault();
-        const idx = activePages.findIndex((p) => p.id === activePage.id);
-        if (idx > 0) selectPage(activePages[idx - 1].id);
-      } else if (e.key === 'PageDown' && activePage) {
-        e.preventDefault();
-        const idx = activePages.findIndex((p) => p.id === activePage.id);
-        if (idx >= 0 && idx < activePages.length - 1) {
-          selectPage(activePages[idx + 1].id);
-        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -2578,17 +3123,29 @@ export const InkdeskWorkspace: React.FC = () => {
   }, [
     activePage,
     activePages,
+    enterTeachingMode,
+    exitTeachingMode,
+    floatingToolbarConfig.visible,
+    handleAddPageAfterActive,
     handleCopySelection,
     handleCutSelection,
     handleDeleteSelection,
     handleDuplicateSelection,
     handleGroupSelection,
     handlePasteSelection,
+    handleQuickPrintActivePage,
     handleRedo,
     handleUndo,
     handleUngroupSelection,
+    isReferenceUndoActive,
+    pdfUndoBridge,
     selectPage,
     selectedIds.length,
+    settings.shortcuts,
+    settings.sidebarOpen,
+    teachingMode,
+    updateFloatingToolbar,
+    updateSettings,
   ]);
 
   // Auto-dismiss undo toast after 8 seconds
@@ -2597,6 +3154,970 @@ export const InkdeskWorkspace: React.FC = () => {
     const timer = window.setTimeout(() => setUndoToast(null), 8000);
     return () => window.clearTimeout(timer);
   }, [undoToast]);
+
+  // Day 6: Media & Document handlers
+  const handleInsertPdfAsPrintout = useCallback(
+    async (assetId: string, fileName: string, atPt?: Point2D) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      try {
+        setFileProgress({ label: `Preparing ${fileName} pages…`, percent: 15 });
+        const asset = await getAssetById(assetId);
+        if (!asset) {
+          throw new Error(`Could not locate stored PDF “${fileName}”.`);
+        }
+        const info = await inspectPdfBlob(asset.data, fileName, (pct) =>
+          setFileProgress({ label: `Reading ${fileName}…`, percent: Math.round(pct * 0.7) }),
+        );
+        await registerPdfDocumentRecord(asset.id, fileName, info.pageCount);
+
+        const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+        const dims = getPageDimensions(activePage, pageEls);
+        const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+        const vp = getViewport(activePage.id);
+        const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+
+        let curY = atPt ? Math.max(24, atPt.y) : Math.max(36, visibleTop + 36);
+        const startX = atPt ? Math.max(24, Math.min(dims.width - 320, atPt.x)) : 36;
+        const targetWidth = Math.max(360, Math.min(720, dims.width - startX - 36));
+        const now = Date.now();
+        const created: PrintoutElement[] = [];
+
+        for (let i = 0; i < info.pages.length; i++) {
+          const pInfo = info.pages[i];
+          const aspect = pInfo.height / Math.max(1, pInfo.width);
+          const w = Math.min(targetWidth, Math.max(360, pInfo.width));
+          const h = Math.max(240, Math.round(w * aspect));
+          created.push({
+            id: crypto.randomUUID(),
+            type: 'printout',
+            pageId: activePage.id,
+            position: { x: startX, y: curY },
+            size: { width: w, height: h },
+            rotation: 0,
+            layerOrder: maxLayer + i + 1,
+            groupId: null,
+            createdAt: now,
+            updatedAt: now,
+            assetId: asset.id,
+            pageNumber: pInfo.pageNumber,
+            label: `${fileName} — Page ${pInfo.pageNumber} of ${info.pageCount}`,
+            pdfPageWidth: pInfo.width,
+            pdfPageHeight: pInfo.height,
+          });
+          curY += h + 28;
+        }
+
+        // Automatically expand page height if stacked PDF pages extend below current fixed page
+        const maxBottom = created.reduce(
+          (m, el) => Math.max(m, el.position.y + el.size.height),
+          0,
+        );
+        const maxRight = created.reduce(
+          (m, el) => Math.max(m, el.position.x + el.size.width),
+          0,
+        );
+        if (activePage.size !== 'infinite' && maxBottom + 48 > dims.height) {
+          const expandedPage: Page =
+            activePage.orientation === 'landscape'
+              ? { ...activePage, size: 'infinite', updatedAt: Date.now() }
+              : {
+                  ...activePage,
+                  size: 'custom',
+                  customWidth: Math.max(dims.width, maxRight + 36),
+                  customHeight: maxBottom + 64,
+                  updatedAt: Date.now(),
+                };
+          pendingRef.current.pages.set(expandedPage.id, expandedPage);
+          setPages((prev) => prev.map((p) => (p.id === expandedPage.id ? expandedPage : p)));
+        }
+
+        handleCommitElements(created, `Insert PDF printout (${info.pageCount} pages)`);
+        setSelectedIds([]);
+        if (settings.activeTool !== 'pen' && settings.activeTool !== 'highlighter') {
+          updateSettings({ activeTool: 'pen' });
+        }
+        setUndoToast({
+          message: `Inserted ${info.pageCount} PDF printout page${info.pageCount === 1 ? '' : 's'}. Write or highlight directly over any page.`,
+        });
+      } catch (err) {
+        setFileErrorModal({
+          title: 'Could not insert PDF printout',
+          message:
+            err instanceof Error
+              ? err.message
+              : `Unable to render pages from “${fileName}”.`,
+        });
+      } finally {
+        setFileProgress(null);
+      }
+    },
+    [activePage, getViewport, handleCommitElements, settings.activeTool, updateSettings],
+  );
+
+  const handleAttachFileCard = useCallback(
+    (
+      assetInfo: { id: string; name: string; mimeType: string; size: number },
+      atPt?: Point2D,
+      customLabel?: string,
+    ) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+      const dims = getPageDimensions(activePage, pageEls);
+      const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const existingAttCount = pageEls.filter((e) => e.type === 'attachment').length;
+      const vp = getViewport(activePage.id);
+      const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+
+      const x = atPt
+        ? Math.max(20, Math.min(dims.width - 330, atPt.x))
+        : 56 + (existingAttCount % 3) * 24;
+      const y = atPt
+        ? Math.max(20, atPt.y)
+        : Math.max(48, visibleTop + 64 + (existingAttCount % 5) * 44);
+      const now = Date.now();
+      const att: AttachmentElement = {
+        id: crypto.randomUUID(),
+        type: 'attachment',
+        pageId: activePage.id,
+        position: { x, y },
+        size: { width: 316, height: 112 },
+        rotation: 0,
+        layerOrder: maxLayer + 1,
+        groupId: null,
+        createdAt: now,
+        updatedAt: now,
+        assetId: assetInfo.id,
+        fileName: assetInfo.name,
+        mimeType: assetInfo.mimeType,
+        byteSize: assetInfo.size,
+      };
+      handleCommitElements([att], customLabel ?? `Attach ${assetInfo.name}`);
+      setSelectedIds([att.id]);
+      if (settings.activeTool !== 'select') {
+        updateSettings({ activeTool: 'select' });
+      }
+      return att;
+    },
+    [activePage, getViewport, handleCommitElements, settings.activeTool, updateSettings],
+  );
+
+  const ingestSingleFile = useCallback(
+    async (
+      file: File,
+      offsetPt?: Point2D,
+      idx = 0,
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (isReadOnlyRef.current || !activePage) {
+        return { ok: false, message: 'Open a writable page before importing files.' };
+      }
+      const fileName = file.name || `pasted-file-${Date.now()}`;
+      const mime = inferMimeType({ name: fileName, type: file.type });
+      const ext = getFileExtension(fileName);
+
+      try {
+        if (file.size <= 0) {
+          throw new Error(`“${fileName}” is empty (0 bytes) and cannot be inserted.`);
+        }
+
+        const looksLikeImage =
+          mime.startsWith('image/') ||
+          ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tiff', 'tif', 'heic', 'avif'].includes(ext);
+
+        if (looksLikeImage) {
+          if (!isSupportedImageFile({ name: fileName, type: mime })) {
+            throw new Error(
+              `“${fileName}” is not in a supported image format. Inkdesk supports PNG, JPG, WEBP, and animated GIF images.`,
+            );
+          }
+          setFileProgress({ label: `Checking image ${fileName}…`, percent: 15 });
+          const natural = await validateImageBlob(file, fileName);
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: pct }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+
+          const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+          const dims = getPageDimensions(activePage, pageEls);
+          const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+          const vp = getViewport(activePage.id);
+          const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+
+          const maxInitW = Math.min(440, Math.max(180, dims.width - 80));
+          const scale = natural.width > maxInitW ? maxInitW / natural.width : 1;
+          const width = Math.max(64, Math.round(natural.width * scale));
+          const height = Math.max(48, Math.round(natural.height * scale));
+          const x = offsetPt
+            ? Math.max(16, Math.min(dims.width - width - 16, offsetPt.x))
+            : 64 + (idx % 4) * 28;
+          const y = offsetPt
+            ? Math.max(16, offsetPt.y)
+            : Math.max(56, visibleTop + 72 + (idx % 4) * 28);
+          const now = Date.now();
+
+          const imgEl: ImageElement = {
+            id: crypto.randomUUID(),
+            type: 'image',
+            pageId: activePage.id,
+            position: { x, y },
+            size: { width, height },
+            rotation: 0,
+            layerOrder: maxLayer + 1,
+            groupId: null,
+            createdAt: now,
+            updatedAt: now,
+            assetId: saved.asset.id,
+            naturalWidth: natural.width,
+            naturalHeight: natural.height,
+            title: fileName,
+          };
+          handleCommitElements([imgEl], `Insert image ${fileName}`);
+          setSelectedIds([imgEl.id]);
+          if (
+            settings.activeTool !== 'select' &&
+            settings.activeTool !== 'pen' &&
+            settings.activeTool !== 'highlighter'
+          ) {
+            updateSettings({ activeTool: 'select' });
+          }
+          const msg = saved.deduplicated
+            ? `Inserted “${fileName}” (reused stored copy). Choose Select to move/crop, or Pen to write over it.`
+            : `Inserted “${fileName}”. Choose Select to move/resize/crop, or Pen to write over it.`;
+          setUndoToast({ message: msg });
+          return { ok: true, message: msg };
+        }
+
+        if (isSupportedAudioFile({ name: fileName, type: mime })) {
+          setFileProgress({ label: `Checking audio ${fileName}…`, percent: 15 });
+          await validateMediaBlob(file, 'audio', fileName);
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: pct }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+
+          const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+          const dims = getPageDimensions(activePage, pageEls);
+          const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+          const vp = getViewport(activePage.id);
+          const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+          const now = Date.now();
+          const med: MediaElement = {
+            id: crypto.randomUUID(),
+            type: 'media',
+            pageId: activePage.id,
+            position: {
+              x: offsetPt ? Math.max(20, Math.min(dims.width - 360, offsetPt.x)) : 64,
+              y: offsetPt ? Math.max(20, offsetPt.y) : Math.max(64, visibleTop + 80),
+            },
+            size: { width: 340, height: 102 },
+            rotation: 0,
+            layerOrder: maxLayer + 1,
+            groupId: null,
+            createdAt: now,
+            updatedAt: now,
+            assetId: saved.asset.id,
+            mediaKind: 'audio',
+            title: fileName,
+            mimeType: saved.asset.mimeType,
+            byteSize: saved.asset.size,
+          };
+          handleCommitElements([med], `Insert audio ${fileName}`);
+          setSelectedIds([med.id]);
+          updateSettings({ activeTool: 'select' });
+          return { ok: true, message: `Inserted audio player for “${fileName}”.` };
+        }
+
+        if (isSupportedVideoFile({ name: fileName, type: mime })) {
+          setFileProgress({ label: `Checking video ${fileName}…`, percent: 15 });
+          await validateMediaBlob(file, 'video', fileName);
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: pct }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+
+          const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+          const dims = getPageDimensions(activePage, pageEls);
+          const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+          const vp = getViewport(activePage.id);
+          const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+          const now = Date.now();
+          const med: MediaElement = {
+            id: crypto.randomUUID(),
+            type: 'media',
+            pageId: activePage.id,
+            position: {
+              x: offsetPt ? Math.max(20, Math.min(dims.width - 420, offsetPt.x)) : 64,
+              y: offsetPt ? Math.max(20, offsetPt.y) : Math.max(64, visibleTop + 80),
+            },
+            size: { width: 400, height: 268 },
+            rotation: 0,
+            layerOrder: maxLayer + 1,
+            groupId: null,
+            createdAt: now,
+            updatedAt: now,
+            assetId: saved.asset.id,
+            mediaKind: 'video',
+            title: fileName,
+            mimeType: saved.asset.mimeType,
+            byteSize: saved.asset.size,
+          };
+          handleCommitElements([med], `Insert video ${fileName}`);
+          setSelectedIds([med.id]);
+          updateSettings({ activeTool: 'select' });
+          return { ok: true, message: `Inserted video player for “${fileName}”.` };
+        }
+
+        const docKind = classifyDocumentFile({ name: fileName, type: mime });
+        if (docKind === 'pdf') {
+          setFileProgress({ label: `Reading PDF ${fileName}…`, percent: 10 });
+          const info = await inspectPdfBlob(file, fileName, (pct) =>
+            setFileProgress({ label: `Validating ${fileName}…`, percent: Math.round(pct * 0.5) }),
+          );
+          const saved = await saveFileAsAsset(file, fileName, 'application/pdf', (pct, stage) =>
+            setFileProgress({
+              label: stage ?? `Saving ${fileName}…`,
+              percent: 50 + Math.round(pct * 0.5),
+            }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+          await registerPdfDocumentRecord(saved.asset.id, fileName, info.pageCount);
+          setFileProgress(null);
+          setPendingPdfChoice({
+            assetId: saved.asset.id,
+            fileName,
+            mimeType: saved.asset.mimeType,
+            byteSize: saved.asset.size,
+            pageCount: info.pageCount,
+            atPt: offsetPt,
+          });
+          return {
+            ok: true,
+            message: `Validated PDF “${fileName}” (${info.pageCount} pages). Choose how to open or insert it.`,
+          };
+        }
+
+        if (docKind === 'docx') {
+          setFileProgress({ label: `Checking Word document ${fileName}…`, percent: 20 });
+          await parseWordDocx(file, fileName, (pct) =>
+            setFileProgress({ label: `Reading ${fileName}…`, percent: Math.round(pct * 0.6) }),
+          );
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({
+              label: stage ?? `Saving ${fileName}…`,
+              percent: 60 + Math.round(pct * 0.4),
+            }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+          const att = handleAttachFileCard(saved.asset, offsetPt);
+          if (att) setPreviewAttachment(att);
+          return {
+            ok: true,
+            message: `Attached Word document “${fileName}” (formatting simplified preview ready).`,
+          };
+        }
+
+        if (docKind === 'xlsx') {
+          setFileProgress({ label: `Checking Excel workbook ${fileName}…`, percent: 20 });
+          await parseExcelWorkbook(file, fileName, (pct) =>
+            setFileProgress({ label: `Reading ${fileName}…`, percent: Math.round(pct * 0.6) }),
+          );
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({
+              label: stage ?? `Saving ${fileName}…`,
+              percent: 60 + Math.round(pct * 0.4),
+            }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+          const att = handleAttachFileCard(saved.asset, offsetPt);
+          if (att) setPreviewAttachment(att);
+          return {
+            ok: true,
+            message: `Attached Excel workbook “${fileName}” (sheet preview & cell import ready).`,
+          };
+        }
+
+        // PowerPoint, legacy .doc/.xls, or general attachment files
+        const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+          setFileProgress({ label: stage ?? `Attaching ${fileName}…`, percent: pct }),
+        );
+        if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+        handleAttachFileCard(saved.asset, offsetPt);
+        if (docKind === 'ppt') {
+          const pptMsg = `Attached “${fileName}”. Tip: Save slides as PDF if you want to insert pages and write on them.`;
+          setUndoToast({ message: pptMsg });
+          return { ok: true, message: pptMsg };
+        }
+        return { ok: true, message: `Attached “${fileName}” to the current page.` };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : `“${fileName}” appears to be damaged or in an unsupported format.`,
+        };
+      } finally {
+        setFileProgress(null);
+      }
+    },
+    [
+      activePage,
+      getViewport,
+      handleAttachFileCard,
+      handleCommitElements,
+      settings.activeTool,
+      updateSettings,
+    ],
+  );
+
+  const handleIngestFiles = useCallback(
+    async (fileList: FileList | File[], atPt?: Point2D) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const fileName = file.name || `pasted-file-${Date.now()}`;
+        const offsetPt = atPt
+          ? { x: atPt.x + idx * 24, y: atPt.y + idx * 24 }
+          : undefined;
+        const result = await ingestSingleFile(file, offsetPt, idx);
+        if (!result.ok) {
+          setFileErrorModal({
+            title: `Could not insert “${fileName}”`,
+            message: result.message,
+          });
+        }
+      }
+    },
+    [activePage, ingestSingleFile],
+  );
+
+  // Paste images or files directly from clipboard onto the active page
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+      if (isTyping) return;
+
+      const items = e.clipboardData?.items;
+      const pastedFiles: File[] = [];
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) {
+              const ext = f.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+              const named =
+                f.name && f.name !== 'image.png'
+                  ? f
+                  : new File([f], `pasted-image-${Date.now()}.${ext}`, { type: f.type || 'image/png' });
+              pastedFiles.push(named);
+            }
+          }
+        }
+      } else if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+        pastedFiles.push(...Array.from(e.clipboardData.files));
+      }
+
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        void handleIngestFiles(pastedFiles);
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [activePage, handleIngestFiles]);
+
+  const handleSaveRecording = useCallback(
+    async (blob: Blob, kind: 'audio' | 'video', title: string, mimeType: string) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm';
+      const safeFileName = `${title.replace(/[^\w\s-]/g, '').trim() || kind}.${ext}`;
+      const saved = await saveFileAsAsset(blob, safeFileName, mimeType, (pct, stage) =>
+        setFileProgress({ label: stage ?? 'Saving recording…', percent: pct }),
+      );
+      setFileProgress(null);
+      if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+
+      const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+      const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const vp = getViewport(activePage.id);
+      const visibleTop = Math.round(vp.scrollTop / (vp.zoom || 1));
+      const now = Date.now();
+      const med: MediaElement = {
+        id: crypto.randomUUID(),
+        type: 'media',
+        pageId: activePage.id,
+        position: { x: 64, y: Math.max(64, visibleTop + 80) },
+        size: kind === 'audio' ? { width: 340, height: 102 } : { width: 400, height: 268 },
+        rotation: 0,
+        layerOrder: maxLayer + 1,
+        groupId: null,
+        createdAt: now,
+        updatedAt: now,
+        assetId: saved.asset.id,
+        mediaKind: kind,
+        title,
+        mimeType: saved.asset.mimeType,
+        byteSize: saved.asset.size,
+      };
+      handleCommitElements([med], `Record ${kind}`);
+      setSelectedIds([med.id]);
+      updateSettings({ activeTool: 'select' });
+    },
+    [activePage, getViewport, handleCommitElements, updateSettings],
+  );
+
+  const handleApplyImageCrop = useCallback(
+    (
+      orig: ImageElement,
+      crop: { x: number; y: number; width: number; height: number } | undefined,
+      nextSize: { width: number; height: number },
+    ) => {
+      if (isReadOnlyRef.current) return;
+      handleUpdateElements(
+        [orig],
+        [{ ...orig, crop, size: nextSize, updatedAt: Date.now() }],
+        'Crop image',
+      );
+    },
+    [handleUpdateElements],
+  );
+
+  const handleInsertExcelSelectionAsTable = useCallback(
+    (rows: string[][], sheetName: string) => {
+      const tableDoc = buildTipTapTableDocFromCells(rows);
+      handleCreateTextBox(undefined, undefined, tableDoc);
+      if (splitLayout.viewMode === 'split') {
+        updateSplitLayout({ activePane: 'board', collapsedPane: 'none' });
+      } else {
+        updateSplitLayout({ viewMode: 'board', activePane: 'board' });
+      }
+      setUndoToast({
+        message: `Inserted ${rows.length} rows from “${sheetName}” as an editable table (original workbook kept).`,
+      });
+    },
+    [handleCreateTextBox, splitLayout.viewMode, updateSplitLayout],
+  );
+
+  // Day 7 & 8: Multi-tab Reference Viewer handlers (opens alongside board in Split mode or stays in current mode)
+  const openAssetInReferenceViewer = useCallback(
+    (asset: { id: string; name: string; mimeType: string }) => {
+      const kind = getReferenceKindForAsset(asset);
+      if (!kind) {
+        setFileErrorModal({
+          title: `Cannot open “${asset.name}” in Reference Viewer`,
+          message:
+            'The Reference Viewer opens PDFs, images (PNG/JPG/WEBP/GIF), Word (.docx), and Excel (.xlsx) files.',
+        });
+        return;
+      }
+      const curTabs = settings.referenceTabs ?? [];
+      const exists = curTabs.some((t) => t.id === asset.id);
+      const nextTabs: ReferenceTab[] = exists
+        ? curTabs
+        : [
+            ...curTabs,
+            {
+              id: asset.id,
+              assetId: asset.id,
+              fileName: asset.name,
+              mimeType: asset.mimeType,
+              kind,
+            },
+          ];
+      const nextViewMode: SplitViewMode =
+        splitLayout.viewMode === 'reference' ? 'reference' : 'split';
+      updateSettings({
+        referenceTabs: nextTabs,
+        activeReferenceTabId: asset.id,
+        referenceViewerOpen: nextViewMode === 'reference',
+        splitLayout: {
+          ...splitLayout,
+          viewMode: nextViewMode,
+          collapsedPane: 'none',
+          activePane: 'reference',
+        },
+      });
+    },
+    [settings.referenceTabs, splitLayout, updateSettings],
+  );
+
+  const handleCloseReferenceTab = useCallback(
+    (tabId: string) => {
+      const curTabs = settings.referenceTabs ?? [];
+      const idx = curTabs.findIndex((t) => t.id === tabId);
+      const nextTabs = curTabs.filter((t) => t.id !== tabId);
+      let nextActive = settings.activeReferenceTabId ?? null;
+      if (nextActive === tabId) {
+        nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? null;
+      }
+      updateSettings({
+        referenceTabs: nextTabs,
+        activeReferenceTabId: nextActive,
+      });
+    },
+    [settings.activeReferenceTabId, settings.referenceTabs, updateSettings],
+  );
+
+  const handleOpenFilesInReferenceViewer = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+      const addedTabs: ReferenceTab[] = [];
+
+      for (const file of files) {
+        const fileName = file.name || `file-${Date.now()}`;
+        const mime = inferMimeType({ name: fileName, type: file.type });
+        const refKind = getReferenceKindForAsset({ name: fileName, mimeType: mime });
+        if (!refKind) {
+          setFileErrorModal({
+            title: `Unsupported reference file “${fileName}”`,
+            message:
+              'Please choose a PDF, PNG/JPG/WEBP/GIF image, Word (.docx), or Excel (.xlsx) file.',
+          });
+          continue;
+        }
+        try {
+          if (file.size <= 0) {
+            throw new Error(`“${fileName}” is empty (0 bytes) and cannot be opened.`);
+          }
+          if (refKind === 'image') {
+            await validateImageBlob(file, fileName);
+          } else if (refKind === 'pdf') {
+            setFileProgress({ label: `Opening PDF ${fileName}…`, percent: 15 });
+            const info = await inspectPdfBlob(file, fileName, (pct) =>
+              setFileProgress({ label: `Validating ${fileName}…`, percent: Math.round(pct * 0.5) }),
+            );
+            const saved = await saveFileAsAsset(file, fileName, 'application/pdf', (pct, stage) =>
+              setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: 50 + Math.round(pct * 0.5) }),
+            );
+            if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+            await registerPdfDocumentRecord(saved.asset.id, fileName, info.pageCount);
+            addedTabs.push({
+              id: saved.asset.id,
+              assetId: saved.asset.id,
+              fileName,
+              mimeType: saved.asset.mimeType,
+              kind: 'pdf',
+            });
+            continue;
+          } else if (refKind === 'docx') {
+            await parseWordDocx(file, fileName);
+          } else if (refKind === 'xlsx') {
+            await parseExcelWorkbook(file, fileName);
+          }
+
+          const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+            setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: pct }),
+          );
+          if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+          addedTabs.push({
+            id: saved.asset.id,
+            assetId: saved.asset.id,
+            fileName,
+            mimeType: saved.asset.mimeType,
+            kind: refKind,
+          });
+        } catch (err) {
+          setFileErrorModal({
+            title: `Could not open “${fileName}”`,
+            message:
+              err instanceof Error
+                ? err.message
+                : `“${fileName}” appears to be damaged or unreadable.`,
+          });
+        } finally {
+          setFileProgress(null);
+        }
+      }
+
+      if (addedTabs.length > 0) {
+        const curTabs = settings.referenceTabs ?? [];
+        const existingIds = new Set(curTabs.map((t) => t.id));
+        const merged = [
+          ...curTabs,
+          ...addedTabs.filter((t) => !existingIds.has(t.id)),
+        ];
+        const nextViewMode: SplitViewMode =
+          splitLayout.viewMode === 'reference' ? 'reference' : 'split';
+        updateSettings({
+          referenceTabs: merged,
+          activeReferenceTabId: addedTabs[addedTabs.length - 1].id,
+          referenceViewerOpen: nextViewMode === 'reference',
+          splitLayout: {
+            ...splitLayout,
+            viewMode: nextViewMode,
+            collapsedPane: 'none',
+            activePane: 'reference',
+          },
+        });
+      }
+    },
+    [settings.referenceTabs, splitLayout, updateSettings],
+  );
+
+  const handleInsertImageAssetToCanvas = useCallback(
+    async (asset: Asset) => {
+      if (isReadOnlyRef.current || !activePage) return;
+      try {
+        const natural = await validateImageBlob(asset.data, asset.name);
+        const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+        const dims = getPageDimensions(activePage, pageEls);
+        const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+        const maxInitW = Math.min(440, Math.max(180, dims.width - 80));
+        const scale = natural.width > maxInitW ? maxInitW / natural.width : 1;
+        const now = Date.now();
+        const imgEl: ImageElement = {
+          id: crypto.randomUUID(),
+          type: 'image',
+          pageId: activePage.id,
+          position: { x: 64, y: 72 },
+          size: {
+            width: Math.max(64, Math.round(natural.width * scale)),
+            height: Math.max(48, Math.round(natural.height * scale)),
+          },
+          rotation: 0,
+          layerOrder: maxLayer + 1,
+          groupId: null,
+          createdAt: now,
+          updatedAt: now,
+          assetId: asset.id,
+          naturalWidth: natural.width,
+          naturalHeight: natural.height,
+          title: asset.name,
+        };
+        handleCommitElements([imgEl], `Insert image ${asset.name}`);
+        setSelectedIds([imgEl.id]);
+        updateSettings({
+          activeTool: 'select',
+          referenceViewerOpen: false,
+          splitLayout: {
+            ...splitLayout,
+            viewMode: splitLayout.viewMode === 'split' ? 'split' : 'board',
+            collapsedPane: 'none',
+            activePane: 'board',
+          },
+        });
+      } catch (err) {
+        setFileErrorModal({
+          title: `Could not insert “${asset.name}”`,
+          message: err instanceof Error ? err.message : 'Unable to insert image.',
+        });
+      }
+    },
+    [activePage, handleCommitElements, splitLayout, updateSettings],
+  );
+
+  // Day 8: Lesson Workspaces save, update, reopen, rename & delete
+  const buildLessonRecord = useCallback(
+    async (id: string, name: string, createdAt: number): Promise<LessonWorkspace | null> => {
+      if (!activeNotebook || !activeSection) return null;
+      flushAllPendingTextEdits();
+      await flushSave();
+      const refTabs = settings.referenceTabs ?? [];
+      const refStates = await captureReferencePageStates(refTabs);
+      const secPages = pages
+        .filter((p) => p.deletedAt === null && p.sectionId === activeSection.id)
+        .sort((a, b) => a.order - b.order);
+      const pageIdSet = new Set(secPages.map((p) => p.id));
+      const secElements = elementsRef.current.filter((el) => pageIdSet.has(el.pageId));
+      const vpRecord: Record<string, PageViewportState> = {};
+      for (const p of secPages) {
+        if (viewports[p.id]) vpRecord[p.id] = { ...viewports[p.id] };
+      }
+      return {
+        id,
+        name: name.trim(),
+        notebookId: activeNotebook.id,
+        sectionId: activeSection.id,
+        activePageId: activePage?.id ?? secPages[0]?.id ?? null,
+        boardPageIds: secPages.map((p) => p.id),
+        referenceTabs: structuredClone(refTabs),
+        activeReferenceTabId: settings.activeReferenceTabId ?? null,
+        referencePageStates: refStates,
+        boardViewports: vpRecord,
+        splitLayout: { ...splitLayout },
+        snapshot: {
+          pages: structuredClone(secPages),
+          elements: structuredClone(secElements),
+        },
+        createdAt,
+        updatedAt: Date.now(),
+      };
+    },
+    [
+      activeNotebook,
+      activePage?.id,
+      activeSection,
+      flushAllPendingTextEdits,
+      flushSave,
+      pages,
+      settings.activeReferenceTabId,
+      settings.referenceTabs,
+      splitLayout,
+      viewports,
+    ],
+  );
+
+  const handleSaveNewLesson = useCallback(
+    async (name: string) => {
+      if (isReadOnlyRef.current) return;
+      const now = Date.now();
+      const lesson = await buildLessonRecord(crypto.randomUUID(), name, now);
+      if (!lesson) return;
+      await saveLessonWorkspace(lesson);
+      setLessons((prev) => [lesson, ...prev.filter((l) => l.id !== lesson.id)]);
+      updateSettings({ activeLessonId: lesson.id });
+      window.setTimeout(() => void flushSave(), 20);
+      setLessonsModalOpen(false);
+      setUndoToast({ message: `Saved lesson “${lesson.name}”.` });
+    },
+    [buildLessonRecord, flushSave, updateSettings],
+  );
+
+  const handleUpdateActiveLesson = useCallback(async () => {
+    if (isReadOnlyRef.current || !settings.activeLessonId) return;
+    const existing = lessons.find((l) => l.id === settings.activeLessonId);
+    if (!existing) return;
+    const updated = await buildLessonRecord(existing.id, existing.name, existing.createdAt);
+    if (!updated) return;
+    await saveLessonWorkspace(updated);
+    setLessons((prev) =>
+      [updated, ...prev.filter((l) => l.id !== updated.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      ),
+    );
+    window.setTimeout(() => void flushSave(), 20);
+    setLessonsModalOpen(false);
+    setUndoToast({ message: `Updated lesson “${updated.name}”.` });
+  }, [buildLessonRecord, flushSave, lessons, settings.activeLessonId]);
+
+  const handleOpenLesson = useCallback(
+    async (lesson: LessonWorkspace) => {
+      flushAllPendingTextEdits();
+      setEditingTextId(null);
+      setSelectedIds([]);
+
+      // Restore any deleted/missing notebook, section, board pages & elements from snapshot
+      const now = Date.now();
+      const snapPages = lesson.snapshot?.pages ?? [];
+      const snapEls = lesson.snapshot?.elements ?? [];
+      const restoredPageIds = new Set(snapPages.map((p) => p.id));
+
+      const nextNotebooks = notebooks.map((n) =>
+        n.id === lesson.notebookId && n.deletedAt !== null ? { ...n, deletedAt: null, updatedAt: now } : n,
+      );
+      const nextSections = sections.map((s) =>
+        s.id === lesson.sectionId && s.deletedAt !== null ? { ...s, deletedAt: null, updatedAt: now } : s,
+      );
+
+      let nextPages = [...pages];
+      if (snapPages.length > 0) {
+        const map = new Map(nextPages.map((p) => [p.id, p]));
+        for (const sp of snapPages) {
+          map.set(sp.id, { ...structuredClone(sp), deletedAt: null });
+        }
+        nextPages = Array.from(map.values()).sort((a, b) => a.order - b.order);
+      }
+
+      let nextElements = [...elementsRef.current];
+      const deletedElIds: string[] = [];
+      if (snapPages.length > 0) {
+        for (const el of nextElements) {
+          if (restoredPageIds.has(el.pageId)) {
+            deletedElIds.push(el.id);
+          }
+        }
+        nextElements = [
+          ...nextElements.filter((el) => !restoredPageIds.has(el.pageId)),
+          ...structuredClone(snapEls),
+        ];
+      }
+
+      await restoreReferencePageStates(lesson.referencePageStates);
+
+      if (!isReadOnlyRef.current) {
+        await storageRepository.saveSnapshot({
+          notebooks: nextNotebooks.filter((n) => n.id === lesson.notebookId),
+          sections: nextSections.filter((s) => s.id === lesson.sectionId),
+          pages: snapPages.map((p) => ({ ...p, deletedAt: null })),
+          elements: snapEls,
+          deletedElementIds: deletedElIds,
+        });
+      }
+
+      setNotebooks(nextNotebooks);
+      setSections(nextSections);
+      setPages(nextPages);
+      elementsRef.current = nextElements;
+      setElements(nextElements);
+
+      if (lesson.boardViewports) {
+        setViewports((prev) => ({ ...prev, ...lesson.boardViewports }));
+      }
+
+      const targetPageId =
+        lesson.activePageId &&
+        nextPages.some((p) => p.id === lesson.activePageId && p.deletedAt === null)
+          ? lesson.activePageId
+          : nextPages.find((p) => p.sectionId === lesson.sectionId && p.deletedAt === null)?.id ??
+            activePage?.id ??
+            null;
+
+      updateSettings({
+        activeNotebookId: lesson.notebookId,
+        activeSectionId: lesson.sectionId,
+        activePageId: targetPageId,
+        referenceTabs: structuredClone(lesson.referenceTabs),
+        activeReferenceTabId: lesson.activeReferenceTabId,
+        splitLayout: { ...createDefaultSplitLayout(), ...lesson.splitLayout },
+        referenceViewerOpen: lesson.splitLayout.viewMode === 'reference',
+        activeLessonId: lesson.id,
+        recentPageIds: pushRecentId(settings.recentPageIds, targetPageId),
+      });
+      setLessonRestoreNonce((n) => n + 1);
+      window.setTimeout(() => void flushSave(), 20);
+      setLessonsModalOpen(false);
+      setUndoToast({ message: `Opened lesson “${lesson.name}”.` });
+    },
+    [
+      activePage?.id,
+      flushAllPendingTextEdits,
+      flushSave,
+      notebooks,
+      pages,
+      pushRecentId,
+      sections,
+      settings.recentPageIds,
+      updateSettings,
+    ],
+  );
+
+  const handleRenameLesson = useCallback(async (id: string, name: string) => {
+    await renameLessonWorkspace(id, name);
+    setLessons((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, name, updatedAt: Date.now() } : l)),
+    );
+  }, []);
+
+  const handleDeleteLesson = useCallback(
+    async (id: string) => {
+      await deleteLessonWorkspace(id);
+      setLessons((prev) => prev.filter((l) => l.id !== id));
+      if (settings.activeLessonId === id) {
+        updateSettings({ activeLessonId: null });
+      }
+    },
+    [settings.activeLessonId, updateSettings],
+  );
 
   if (loading) {
     return (
@@ -2635,10 +4156,21 @@ export const InkdeskWorkspace: React.FC = () => {
     ? getViewport(activePage.id)
     : { scrollLeft: 0, scrollTop: 0, zoom: 1 };
 
-  const canUndo = activePage ? undoManagerRef.current.canUndo(activePage.id) : false;
-  const canRedo = activePage ? undoManagerRef.current.canRedo(activePage.id) : false;
+  const boardCanUndo = activePage ? undoManagerRef.current.canUndo(activePage.id) : false;
+  const boardCanRedo = activePage ? undoManagerRef.current.canRedo(activePage.id) : false;
   const undoLabel = activePage ? undoManagerRef.current.getUndoLabel(activePage.id) : null;
   const redoLabel = activePage ? undoManagerRef.current.getRedoLabel(activePage.id) : null;
+
+  const canUndo = isReferenceUndoActive ? Boolean(pdfUndoBridge?.canUndo) : boardCanUndo;
+  const canRedo = isReferenceUndoActive ? Boolean(pdfUndoBridge?.canRedo) : boardCanRedo;
+  const handleEffectiveUndo = () => {
+    if (isReferenceUndoActive) pdfUndoBridge?.undo();
+    else handleUndo();
+  };
+  const handleEffectiveRedo = () => {
+    if (isReferenceUndoActive) pdfUndoBridge?.redo();
+    else handleRedo();
+  };
 
   const menus: { id: ActiveMenu; label: string }[] = [
     { id: 'home', label: 'Home' },
@@ -2679,7 +4211,72 @@ export const InkdeskWorkspace: React.FC = () => {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ink-desk)] text-[var(--ink-text)]">
+      {/* Teaching Mode Header Bar (replaces menus in Fullscreen / Focus Presentation) */}
+      {teachingMode && activePage && (
+        <TeachingModeBar
+          isFullscreenNative={isFullscreen}
+          isReadOnly={isReadOnly}
+          activeTool={settings.activeTool ?? 'pen'}
+          activeShapeKind={settings.activeShapeKind ?? 'rectangle'}
+          rulerVisible={rulerState.visible}
+          protractorVisible={protractorState.visible}
+          floatingToolbarVisible={floatingToolbarConfig.visible}
+          screenRecordingSupported={screenRecordingSupported}
+          recorderOpen={screenRecorderOpen}
+          pageIndex={activePages.findIndex((p) => p.id === activePage.id)}
+          pageCount={activePages.length}
+          pageTitle={activePage.title}
+          isGraphPaper={
+            activePage.paper.pattern === 'engineering' || activePage.paper.pattern === 'grid'
+          }
+          isBlankWhiteboard={
+            activePage.paper.pattern === 'blank' &&
+            activePage.paper.colour.toUpperCase() === '#FFFFFF'
+          }
+          onSelectTool={(tool) => updateSettings({ activeTool: tool })}
+          onSelectShape={(kind) =>
+            updateSettings({ activeTool: 'shape', activeShapeKind: kind })
+          }
+          onOpenEquation={() => setEquationModalState({ open: true, editing: null })}
+          onInsertSymbol={(ch) => handleInsertTextAtCursor(ch)}
+          onToggleRuler={() => setRulerState((r) => ({ ...r, visible: !r.visible }))}
+          onToggleProtractor={() =>
+            setProtractorState((p) => ({ ...p, visible: !p.visible }))
+          }
+          onSwitchToGraphBoard={() =>
+            handlePaperConfigChange({
+              pattern: 'engineering',
+              spacing: Math.round(2 * UNITS_PER_MM * 100) / 100,
+              colour: '#FFFFFF',
+              lineColour: '#94A3B8',
+              lineOpacity: 0.85,
+            })
+          }
+          onSwitchToBlankWhiteboard={() =>
+            handlePaperConfigChange({
+              pattern: 'blank',
+              colour: '#FFFFFF',
+            })
+          }
+          onPrevPage={() => {
+            const idx = activePages.findIndex((p) => p.id === activePage.id);
+            if (idx > 0) selectPage(activePages[idx - 1].id);
+          }}
+          onNextPage={() => {
+            const idx = activePages.findIndex((p) => p.id === activePage.id);
+            if (idx >= 0 && idx < activePages.length - 1) selectPage(activePages[idx + 1].id);
+          }}
+          onToggleFloatingToolbar={() =>
+            updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })
+          }
+          onToggleRecorder={() => setScreenRecorderOpen((o) => !o)}
+          onTryNativeFullscreen={() => void tryNativeFullscreen()}
+          onExitTeachingMode={exitTeachingMode}
+        />
+      )}
+
       {/* Top Bar: | name | notebook title | menus | undo redo | save status | */}
+      {!teachingMode && (
       <header
         className={`flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 ${
           compact ? 'h-10' : 'h-12'
@@ -2756,38 +4353,186 @@ export const InkdeskWorkspace: React.FC = () => {
           )}
         </div>
 
-        {/* Center: Working menus only */}
-        <nav aria-label="Workspace menus" className="flex items-center gap-1 overflow-x-auto">
-          {menus.map((m) => {
-            const isActive = activeMenu === m.id && ribbonVisible;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setActiveMenu(m.id);
-                  if (!ribbonVisible) updateSettings({ ribbonVisible: true });
-                }}
-                className={`whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-[var(--ink-accent)] text-white'
-                    : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
-                }`}
-              >
-                {m.label}
-              </button>
-            );
-          })}
-        </nav>
+        {/* Center: Working menus + Canvas / Reference Viewer switch */}
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+          <nav aria-label="Workspace menus" className="flex items-center gap-1">
+            {menus.map((m) => {
+              const isActive = activeMenu === m.id && ribbonVisible;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveMenu(m.id);
+                    if (!ribbonVisible) updateSettings({ ribbonVisible: true });
+                  }}
+                  className={`whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                    isActive
+                      ? 'bg-[var(--ink-accent)] text-white'
+                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div
+            role="group"
+            aria-label="Workspace view mode"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5 text-xs"
+          >
+            {(
+              [
+                { id: 'board', label: 'Board' },
+                { id: 'split', label: 'Split' },
+                {
+                  id: 'reference',
+                  label:
+                    (settings.referenceTabs?.length ?? 0) > 0
+                      ? `Reference (${settings.referenceTabs?.length})`
+                      : 'Reference',
+                },
+              ] as const
+            ).map((mode) => {
+              const active = splitLayout.viewMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() =>
+                    updateSplitLayout({
+                      viewMode: mode.id,
+                      collapsedPane: 'none',
+                      activePane:
+                        mode.id === 'reference'
+                          ? 'reference'
+                          : mode.id === 'board'
+                            ? 'board'
+                            : splitLayout.activePane,
+                    })
+                  }
+                  aria-pressed={active}
+                  className={`whitespace-nowrap rounded px-2.5 py-1 font-semibold transition-colors ${
+                    active
+                      ? 'bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
+                      : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setLessonsModalOpen(true)}
+            title="Save or reopen combined Reference + Layout + Board lessons"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+            <span>Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })}
+            aria-pressed={floatingToolbarConfig.visible}
+            title="Show or hide floating toolbar (F)"
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium ${
+              floatingToolbarConfig.visible
+                ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
+            }`}
+          >
+            <Wrench className="h-3.5 w-3.5" />
+            <span>Toolbar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void enterTeachingMode()}
+            title="Enter Teaching Mode & Full Screen (Esc to exit)"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+          >
+            <Presentation className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+            <span>Teach</span>
+          </button>
+
+          {screenRecordingSupported && (
+            <button
+              type="button"
+              onClick={() => setScreenRecorderOpen((o) => !o)}
+              aria-pressed={screenRecorderOpen}
+              title="Record screen with microphone audio"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium ${
+                screenRecorderOpen
+                  ? 'border-[#C22F2F] bg-red-50 text-[#C22F2F] dark:bg-red-950/50 dark:text-red-200'
+                  : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
+              }`}
+            >
+              <Video className="h-3.5 w-3.5 text-[#C22F2F]" />
+              <span>Record</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
+            title="Export page, section, notebook backup (.inkdesk), or print"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+          >
+            <Download className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+            <span>Export</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={() => setImportModalOpen(true)}
+            title="Import .inkdesk backup, PDF, image, Word, Excel, PowerPoint, audio or video"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40"
+          >
+            <Upload className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+            <span>Import</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsModalState({ open: true, tab: 'appearance' })}
+            title="Open Inkdesk settings & keyboard shortcuts"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+          >
+            {settings.displayName?.trim() ? (
+              <>
+                <User className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                <span className="max-w-[96px] truncate">{settings.displayName.trim()}</span>
+              </>
+            ) : (
+              <>
+                <SettingsIcon className="h-3.5 w-3.5 text-[var(--ink-text-muted)]" />
+                <span>Settings</span>
+              </>
+            )}
+          </button>
+        </div>
 
         {/* Right: Undo / Redo + Save status */}
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex items-center gap-0.5 border-r border-[var(--ink-border)] pr-2">
             <button
               type="button"
-              onClick={handleUndo}
+              onClick={handleEffectiveUndo}
               disabled={isReadOnly || !canUndo}
-              title={undoLabel ? `Undo ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+              title={
+                isReferenceUndoActive
+                  ? 'Undo PDF annotation (Ctrl+Z)'
+                  : undoLabel
+                    ? `Undo ${undoLabel} (Ctrl+Z)`
+                    : 'Undo (Ctrl+Z)'
+              }
               aria-label="Undo"
               className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
             >
@@ -2795,9 +4540,15 @@ export const InkdeskWorkspace: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleRedo}
+              onClick={handleEffectiveRedo}
               disabled={isReadOnly || !canRedo}
-              title={redoLabel ? `Redo ${redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+              title={
+                isReferenceUndoActive
+                  ? 'Redo PDF annotation (Ctrl+Y)'
+                  : redoLabel
+                    ? `Redo ${redoLabel} (Ctrl+Y)`
+                    : 'Redo (Ctrl+Y)'
+              }
               aria-label="Redo"
               className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
             >
@@ -2835,9 +4586,10 @@ export const InkdeskWorkspace: React.FC = () => {
           </div>
         </div>
       </header>
+      )}
 
       {/* Collapsed ribbon quick restore strip */}
-      {!ribbonVisible && (
+      {!teachingMode && !ribbonVisible && (
         <div className="flex h-7 shrink-0 items-center justify-between border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-4 text-xs text-[var(--ink-text-muted)]">
           <span>Ribbon hidden</span>
           <button
@@ -2852,7 +4604,7 @@ export const InkdeskWorkspace: React.FC = () => {
       )}
 
       {/* Contextual Menu Ribbon */}
-      {ribbonVisible && (
+      {!teachingMode && ribbonVisible && (
       <div
         className={`relative flex shrink-0 flex-wrap items-center gap-3 border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-4 text-sm ${
           compact ? 'min-h-9 py-1' : 'min-h-11 py-1.5'
@@ -2903,6 +4655,8 @@ export const InkdeskWorkspace: React.FC = () => {
               })
             }
             onFlushTextEdits={flushAllPendingTextEdits}
+            onUploadFiles={(files) => void handleIngestFiles(files)}
+            onOpenRecorder={(mode) => setRecorderModal({ open: true, mode })}
           />
         )}
 
@@ -2945,7 +4699,8 @@ export const InkdeskWorkspace: React.FC = () => {
             { id: 'text', label: 'Text', icon: Type, title: 'Click page to place or edit a text box' },
             { id: 'shape', label: 'Shapes', icon: ShapesIcon, title: 'Draw lines, arrows, connectors, and geometric shapes' },
             { id: 'hand', label: 'Hand', icon: Hand, title: 'Pan canvas (or hold Space + drag)' },
-            { id: 'pointer', label: 'Pointer', icon: MousePointer2, title: 'Presentation spotlight pointer (not saved)' },
+            { id: 'pointer', label: 'Spotlight', icon: MousePointer2, title: 'Presentation spotlight pointer (not saved)' },
+            { id: 'line-pointer', label: 'Line pointer', icon: Minus, title: 'Straight-line presentation pointer (not saved)' },
             { id: 'laser', label: 'Laser', icon: Pointer, title: 'Fading laser trail (never saved)' },
           ];
 
@@ -4312,12 +6067,59 @@ export const InkdeskWorkspace: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => void handleToggleFullscreen()}
-                    title={isFullscreen ? 'Exit full screen' : 'Enter browser full screen'}
+                    onClick={() =>
+                      updateSplitLayout({
+                        viewMode: splitLayout.viewMode === 'split' ? 'board' : 'split',
+                        collapsedPane: 'none',
+                      })
+                    }
+                    aria-pressed={splitLayout.viewMode === 'split'}
+                    title="Toggle split screen between Reference viewer and Writing board"
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium ${
+                      splitLayout.viewMode === 'split'
+                        ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                        : 'border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]'
+                    }`}
+                  >
+                    <Columns2 className="h-3 w-3" />
+                    <span>Split screen</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setLessonsModalOpen(true)}
+                    title="Open Lesson Workspaces"
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-0.5 font-medium hover:border-[var(--ink-accent)]"
                   >
-                    {isFullscreen ? <Shrink className="h-3 w-3" /> : <Expand className="h-3 w-3" />}
-                    <span>{isFullscreen ? 'Exit full screen' : 'Full screen'}</span>
+                    <BookOpen className="h-3 w-3" />
+                    <span>Lessons</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })
+                    }
+                    aria-pressed={floatingToolbarConfig.visible}
+                    title="Show or hide floating toolbar (F)"
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium ${
+                      floatingToolbarConfig.visible
+                        ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                        : 'border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]'
+                    }`}
+                  >
+                    <Wrench className="h-3 w-3" />
+                    <span>Floating toolbar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFullscreen()}
+                    title={teachingMode || isFullscreen ? 'Exit teaching mode & full screen' : 'Enter teaching mode & full screen'}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-0.5 font-medium hover:border-[var(--ink-accent)]"
+                  >
+                    {teachingMode || isFullscreen ? <Shrink className="h-3 w-3" /> : <Expand className="h-3 w-3" />}
+                    <span>{teachingMode || isFullscreen ? 'Exit teaching mode' : 'Teaching mode / Full screen'}</span>
                   </button>
                 </div>
               </div>
@@ -4477,6 +6279,33 @@ export const InkdeskWorkspace: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportModalState({ open: true, scope: 'notebook', format: 'backup' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>Backup (.inkdesk)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickPrintActivePage()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print</span>
+            </button>
+
+            <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+            <button
+              type="button"
               disabled={isReadOnly}
               onClick={() => setClearTargetPage(activePage)}
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-danger)] hover:text-[var(--ink-danger)] disabled:opacity-40"
@@ -4507,20 +6336,32 @@ export const InkdeskWorkspace: React.FC = () => {
               <button
                 type="button"
                 disabled={isReadOnly || !canUndo}
-                onClick={handleUndo}
+                onClick={handleEffectiveUndo}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1 font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
               >
                 <Undo2 className="h-3.5 w-3.5" />
-                <span>{undoLabel ? `Undo: ${undoLabel}` : 'Undo'}</span>
+                <span>
+                  {isReferenceUndoActive
+                    ? 'Undo (PDF)'
+                    : undoLabel
+                      ? `Undo: ${undoLabel}`
+                      : 'Undo'}
+                </span>
               </button>
               <button
                 type="button"
                 disabled={isReadOnly || !canRedo}
-                onClick={handleRedo}
+                onClick={handleEffectiveRedo}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1 font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
               >
                 <Redo2 className="h-3.5 w-3.5" />
-                <span>{redoLabel ? `Redo: ${redoLabel}` : 'Redo'}</span>
+                <span>
+                  {isReferenceUndoActive
+                    ? 'Redo (PDF)'
+                    : redoLabel
+                      ? `Redo: ${redoLabel}`
+                      : 'Redo'}
+                </span>
               </button>
 
               <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
@@ -4568,10 +6409,10 @@ export const InkdeskWorkspace: React.FC = () => {
         })()}
 
         {activeMenu === 'settings' && (
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <div className="flex items-center gap-1.5" role="group" aria-label="Theme preset">
               <SettingsIcon className="h-3.5 w-3.5 text-[var(--ink-text-muted)]" />
-              <span className="mr-1 text-xs text-[var(--ink-text-muted)]">Theme</span>
+              <span className="mr-1 text-[var(--ink-text-muted)]">Theme</span>
               {themeOptions.map((opt) => {
                 const selected = settings.theme === opt.id;
                 return (
@@ -4586,7 +6427,7 @@ export const InkdeskWorkspace: React.FC = () => {
                       updateSettings({ theme: opt.id, customAccent: presetAccent });
                     }}
                     aria-pressed={selected}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    className={`rounded-md border px-2.5 py-1 font-medium ${
                       selected
                         ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
                         : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
@@ -4600,8 +6441,8 @@ export const InkdeskWorkspace: React.FC = () => {
 
             <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
 
-            <label className="flex items-center gap-2 text-xs">
-              <span className="text-[var(--ink-text-muted)]">Accent colour</span>
+            <label className="flex items-center gap-2">
+              <span className="text-[var(--ink-text-muted)]">Accent</span>
               <input
                 type="color"
                 value={settings.customAccent}
@@ -4610,6 +6451,80 @@ export const InkdeskWorkspace: React.FC = () => {
                 className="h-6 w-8 cursor-pointer rounded border border-[var(--ink-border)] bg-transparent p-0"
               />
             </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--ink-text-muted)]">Text size</span>
+              <select
+                value={settings.interfaceFontSizePx ?? 14}
+                onChange={(e) =>
+                  updateSettings({
+                    interfaceFontSizePx: Number(e.target.value) as InterfaceFontSize,
+                  })
+                }
+                aria-label="Interface text size"
+                className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium"
+              >
+                <option value={14}>14 px</option>
+                <option value={15}>15 px</option>
+                <option value={16}>16 px</option>
+                <option value={18}>18 px</option>
+              </select>
+            </label>
+
+            <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => setSettingsModalState({ open: true, tab: 'appearance' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-2.5 py-1 font-semibold text-[var(--ink-accent)] hover:bg-[var(--ink-accent)]/10"
+            >
+              <SettingsIcon className="h-3.5 w-3.5" />
+              <span>All settings…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsModalState({ open: true, tab: 'shortcuts' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              <span>Shortcuts…</span>
+            </button>
+
+            <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => setExportModalState({ open: true, scope: 'notebook', format: 'backup' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>Backup (.inkdesk)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export…</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickPrintActivePage()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print</span>
+            </button>
           </div>
         )}
       </div>
@@ -4662,10 +6577,113 @@ export const InkdeskWorkspace: React.FC = () => {
         </div>
       )}
 
+      {/* Storage quota warning banner when browser storage is nearly full */}
+      {storageWarning && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-100"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{storageWarning}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRecycleBinOpen(true)}
+              className="rounded border border-amber-600/40 bg-white px-2.5 py-1 font-medium text-amber-950 hover:bg-amber-100 dark:bg-amber-900 dark:text-amber-50"
+            >
+              Open Recycle bin
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorageWarning(null)}
+              aria-label="Dismiss storage warning"
+              className="rounded p-1 hover:bg-black/5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 7-day notebook backup reminder banner */}
+      {(() => {
+        if (isReadOnly || teachingMode || activeNotebooks.length === 0) return null;
+        const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+        const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        const oldestCreated = activeNotebooks.reduce(
+          (min, n) => Math.min(min, n.createdAt),
+          now,
+        );
+        const lastBackup = settings.lastBackupAt ?? null;
+        const isDue =
+          lastBackup !== null
+            ? now - lastBackup >= SEVEN_DAYS_MS
+            : now - oldestCreated >= SEVEN_DAYS_MS;
+        const recentlyDismissed =
+          settings.backupReminderDismissedAt !== undefined &&
+          settings.backupReminderDismissedAt !== null &&
+          now - settings.backupReminderDismissedAt < ONE_DAY_MS;
+        if (!isDue || recentlyDismissed) return null;
+
+        return (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ink-accent)]/30 bg-[var(--ink-accent)]/8 px-4 py-2 text-xs text-[var(--ink-text)]"
+          >
+            <div className="flex items-center gap-2">
+              <Archive className="h-4 w-4 shrink-0 text-[var(--ink-accent)]" />
+              <span>
+                {lastBackup
+                  ? 'It has been more than 7 days since your last .inkdesk notebook backup.'
+                  : 'You have not saved a .inkdesk backup of your notebooks in the last 7 days.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setExportModalState({ open: true, scope: 'notebook', format: 'backup' })
+                }
+                className="rounded bg-[var(--ink-accent)] px-2.5 py-1 font-semibold text-white hover:opacity-90"
+              >
+                Back up now (.inkdesk)
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSettings({ backupReminderDismissedAt: Date.now() })}
+                className="rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 font-medium hover:border-[var(--ink-accent)]"
+              >
+                Remind me later
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Large file read/save progress strip */}
+      {fileProgress && (
+        <div
+          role="status"
+          className="flex items-center gap-3 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-1.5 text-xs text-[var(--ink-text)]"
+        >
+          <span className="truncate font-medium">{fileProgress.label}</span>
+          <div className="h-2 w-44 overflow-hidden rounded-full bg-[var(--ink-surface-muted)]">
+            <div
+              className="h-full rounded-full bg-[var(--ink-accent)] transition-all duration-150"
+              style={{ width: `${Math.max(5, Math.min(100, fileProgress.percent))}%` }}
+            />
+          </div>
+          <span className="tabular-nums text-[var(--ink-text-muted)]">{fileProgress.percent}%</span>
+        </div>
+      )}
+
       {/* Main Workspace: Sidebar + Canvas Page + Bottom Index Tabs */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
-          open={settings.sidebarOpen}
+          open={!teachingMode && settings.sidebarOpen}
           notebooks={activeNotebooks}
           sections={activeSections}
           allActiveSections={allActiveSections}
@@ -4716,114 +6734,175 @@ export const InkdeskWorkspace: React.FC = () => {
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {activePage ? (
-            <>
-              <PageCanvas
-                page={activePage}
-                elements={activePageElements}
-                activeTool={settings.activeTool ?? 'pen'}
-                penStyle={settings.activePenStyle ?? 'ballpoint'}
-                penColour={settings.defaultPenColour}
-                penWidth={settings.defaultPenWidth}
-                penOpacity={settings.penOpacity ?? 1}
-                penPressureSensitivity={settings.penPressureSensitivity ?? 0.75}
-                penSmoothing={settings.penSmoothing ?? 0.55}
-                highlighterColour={settings.highlighterColour ?? HIGHLIGHTER_COLOURS[0].value}
-                highlighterWidth={settings.highlighterWidth ?? HIGHLIGHTER_WIDTH_PRESETS[1].units}
-                highlighterOpacity={settings.highlighterOpacity ?? 0.38}
-                eraserMode={settings.eraserMode ?? 'partial'}
-                eraserSize={settings.eraserSize ?? ERASER_SIZE_PRESETS[0].units}
-                eraserTarget={settings.eraserTarget ?? 'all'}
-                selectionMode={settings.selectionMode ?? 'lasso'}
-                selectedIds={selectedIds}
-                activeShapeKind={settings.activeShapeKind ?? 'rectangle'}
-                shapeStrokeColour={settings.shapeStrokeColour ?? settings.defaultPenColour}
-                shapeFillColour={settings.shapeFillColour ?? 'transparent'}
-                shapeStrokeWidth={settings.shapeStrokeWidth ?? 2.6}
-                shapeOpacity={settings.shapeOpacity ?? 1}
-                snapToGrid={settings.snapToGrid ?? false}
-                alignmentGuides={settings.alignmentGuides ?? true}
-                shapeRecognition={settings.shapeRecognition ?? true}
-                ruler={rulerState}
-                protractor={protractorState}
-                compass={compassState}
-                fingerAction={settings.fingerAction ?? 'draw'}
-                penOnlyMode={settings.penOnlyMode ?? false}
-                viewport={activeViewport}
+          <SplitScreenView
+            layout={splitLayout}
+            referenceTitle={
+              (settings.referenceTabs ?? []).find(
+                (t) => t.id === (settings.activeReferenceTabId ?? settings.referenceTabs?.[0]?.id),
+              )?.fileName
+            }
+            boardTitle={activePage?.title}
+            onLayoutChange={updateSplitLayout}
+            onResetLayout={() => updateSplitLayout(createDefaultSplitLayout())}
+            referenceNode={
+              <ReferenceViewer
+                tabs={settings.referenceTabs ?? []}
+                activeTabId={settings.activeReferenceTabId ?? null}
                 isReadOnly={isReadOnly}
-                onSelectIds={setSelectedIds}
-                onRulerChange={setRulerState}
-                onProtractorChange={setProtractorState}
-                onCompassChange={setCompassState}
-                onCommitStroke={handleCommitStroke}
-                onCommitShape={handleCommitShape}
-                onCommitElements={handleCommitElements}
-                onCommitRecognizedShape={handleCommitRecognizedShape}
-                onUpdateElements={handleUpdateElements}
-                onCommitErase={handleCommitErase}
-                onViewportChange={handleViewportChange}
-                onFitMetricsChange={setFitMetrics}
-                fitContentSignal={fitContentSignal}
-                editingTextId={editingTextId}
-                findQuery={findQuery}
-                jumpToYSignal={jumpToYSignal}
-                onStartTextEdit={setEditingTextId}
-                onCreateTextBoxAt={(pt) => handleCreateTextBox(undefined, pt)}
-                onCommitTextContent={handleCommitTextContent}
-                onEditEquation={(eq) => setEquationModalState({ open: true, editing: eq })}
-                onDeleteObjectElement={handleDeleteObjectElement}
-                onRegisterTextHandle={handleRegisterTextHandle}
-                onEditorSelectionChange={handleEditorSelectionChange}
-                onRequestUndo={handleUndo}
-                onRequestRedo={handleRedo}
-              />
-              <PageTabsBar
-                pages={activePages}
-                activePageId={activePage.id}
-                zoom={activeViewport.zoom}
-                visible={settings.tabStripVisible}
-                isReadOnly={isReadOnly}
-                onSelectPage={selectPage}
-                onAddPageAfterActive={handleAddPageAfterActive}
-                onRenamePage={handleRenamePage}
-                onDuplicatePage={handleDuplicatePage}
-                onMovePage={handleMovePage}
-                onOpenMovePageModal={(pg) => {
-                  setMovingPageModal(pg);
-                  setMoveTargetSectionId(pg.sectionId);
+                restoreKey={lessonRestoreNonce}
+                onSelectTab={(tabId) => updateSettings({ activeReferenceTabId: tabId })}
+                onCloseTab={handleCloseReferenceTab}
+                onOpenUploadedFiles={(files) => void handleOpenFilesInReferenceViewer(files)}
+                onOpenAssetAsTab={(asset) => openAssetInReferenceViewer(asset)}
+                onInsertWordText={(plainText) => {
+                  handleCreateTextBox(plainText);
+                  if (splitLayout.viewMode === 'split') {
+                    updateSplitLayout({ activePane: 'board', collapsedPane: 'none' });
+                  } else {
+                    updateSplitLayout({ viewMode: 'board', activePane: 'board' });
+                  }
                 }}
-                onToggleFavouritePage={handleToggleFavouritePage}
-                onRequestClearPage={(page) => setClearTargetPage(page)}
-                onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', item: page })}
-                onToggleVisible={() =>
-                  updateSettings({ tabStripVisible: !settings.tabStripVisible })
+                onInsertExcelCells={handleInsertExcelSelectionAsTable}
+                onInsertImageToCanvas={(asset) => void handleInsertImageAssetToCanvas(asset)}
+                onRegisterUndoBridge={setPdfUndoBridge}
+                onCloseViewer={
+                  splitLayout.viewMode === 'reference'
+                    ? () => updateSplitLayout({ viewMode: 'board', activePane: 'board' })
+                    : undefined
                 }
-                onZoomChange={(z) => handleViewportChange(activePage.id, { zoom: z })}
               />
-            </>
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-8 text-center">
-              <div className="max-w-sm rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-6 shadow-sm">
-                <p className="text-base font-semibold">No page open</p>
-                <p className="mt-1 text-sm text-[var(--ink-text-muted)]">
-                  Create a new page to start writing.
-                </p>
-                <button
-                  type="button"
-                  disabled={isReadOnly}
-                  onClick={handleAddPageAfterActive}
-                  className="mt-4 rounded-lg bg-[var(--ink-accent)] px-4 py-2 text-sm font-medium text-white"
-                >
-                  New page
-                </button>
-              </div>
-            </div>
-          )}
+            }
+            boardNode={
+              activePage ? (
+                <>
+                  <PageCanvas
+                    page={activePage}
+                    elements={activePageElements}
+                    activeTool={settings.activeTool ?? 'pen'}
+                    penStyle={settings.activePenStyle ?? 'ballpoint'}
+                    penColour={settings.defaultPenColour}
+                    penWidth={settings.defaultPenWidth}
+                    penOpacity={settings.penOpacity ?? 1}
+                    penPressureSensitivity={settings.penPressureSensitivity ?? 0.75}
+                    penSmoothing={settings.penSmoothing ?? 0.55}
+                    highlighterColour={settings.highlighterColour ?? HIGHLIGHTER_COLOURS[0].value}
+                    highlighterWidth={settings.highlighterWidth ?? HIGHLIGHTER_WIDTH_PRESETS[1].units}
+                    highlighterOpacity={settings.highlighterOpacity ?? 0.38}
+                    eraserMode={settings.eraserMode ?? 'partial'}
+                    eraserSize={settings.eraserSize ?? ERASER_SIZE_PRESETS[0].units}
+                    eraserTarget={settings.eraserTarget ?? 'all'}
+                    selectionMode={settings.selectionMode ?? 'lasso'}
+                    selectedIds={selectedIds}
+                    activeShapeKind={settings.activeShapeKind ?? 'rectangle'}
+                    shapeStrokeColour={settings.shapeStrokeColour ?? settings.defaultPenColour}
+                    shapeFillColour={settings.shapeFillColour ?? 'transparent'}
+                    shapeStrokeWidth={settings.shapeStrokeWidth ?? 2.6}
+                    shapeOpacity={settings.shapeOpacity ?? 1}
+                    snapToGrid={settings.snapToGrid ?? false}
+                    alignmentGuides={settings.alignmentGuides ?? true}
+                    shapeRecognition={settings.shapeRecognition ?? true}
+                    ruler={rulerState}
+                    protractor={protractorState}
+                    compass={compassState}
+                    fingerAction={settings.fingerAction ?? 'draw'}
+                    penOnlyMode={settings.penOnlyMode ?? false}
+                    viewport={activeViewport}
+                    isReadOnly={isReadOnly}
+                    onSelectIds={setSelectedIds}
+                    onRulerChange={setRulerState}
+                    onProtractorChange={setProtractorState}
+                    onCompassChange={setCompassState}
+                    onCommitStroke={handleCommitStroke}
+                    onCommitShape={handleCommitShape}
+                    onCommitElements={handleCommitElements}
+                    onCommitRecognizedShape={handleCommitRecognizedShape}
+                    onUpdateElements={handleUpdateElements}
+                    onCommitErase={handleCommitErase}
+                    onViewportChange={handleViewportChange}
+                    onFitMetricsChange={setFitMetrics}
+                    fitContentSignal={fitContentSignal}
+                    editingTextId={editingTextId}
+                    findQuery={findQuery}
+                    jumpToYSignal={jumpToYSignal}
+                    onStartTextEdit={setEditingTextId}
+                    onCreateTextBoxAt={(pt) => handleCreateTextBox(undefined, pt)}
+                    onCommitTextContent={handleCommitTextContent}
+                    onEditEquation={(eq) => setEquationModalState({ open: true, editing: eq })}
+                    onDeleteObjectElement={handleDeleteObjectElement}
+                    onRegisterTextHandle={handleRegisterTextHandle}
+                    onEditorSelectionChange={handleEditorSelectionChange}
+                    onRequestUndo={handleUndo}
+                    onRequestRedo={handleRedo}
+                    onCropImage={(imgEl) => setCroppingImage(imgEl)}
+                    onOpenImageInViewer={(imgEl) => {
+                      void getAssetById(imgEl.assetId).then((asset) => {
+                        if (asset) openAssetInReferenceViewer(asset);
+                      });
+                    }}
+                    onPreviewAttachment={(att) => {
+                      void getAssetById(att.assetId).then((asset) => {
+                        if (asset && getReferenceKindForAsset(asset)) {
+                          openAssetInReferenceViewer(asset);
+                        } else {
+                          setPreviewAttachment(att);
+                        }
+                      });
+                    }}
+                    onInsertPdfAsPrintouts={(att) =>
+                      void handleInsertPdfAsPrintout(att.assetId, att.fileName, att.position)
+                    }
+                    onDropFiles={(files, pt) => void handleIngestFiles(files, pt)}
+                    onPenActivityChange={setIsPenDown}
+                  />
+                  <PageTabsBar
+                    pages={activePages}
+                    activePageId={activePage.id}
+                    zoom={activeViewport.zoom}
+                    visible={!teachingMode && settings.tabStripVisible}
+                    isReadOnly={isReadOnly}
+                    onSelectPage={selectPage}
+                    onAddPageAfterActive={handleAddPageAfterActive}
+                    onRenamePage={handleRenamePage}
+                    onDuplicatePage={handleDuplicatePage}
+                    onMovePage={handleMovePage}
+                    onOpenMovePageModal={(pg) => {
+                      setMovingPageModal(pg);
+                      setMoveTargetSectionId(pg.sectionId);
+                    }}
+                    onToggleFavouritePage={handleToggleFavouritePage}
+                    onRequestClearPage={(page) => setClearTargetPage(page)}
+                    onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', item: page })}
+                    onToggleVisible={() =>
+                      updateSettings({ tabStripVisible: !settings.tabStripVisible })
+                    }
+                    onZoomChange={(z) => handleViewportChange(activePage.id, { zoom: z })}
+                  />
+                </>
+              ) : (
+                <div className="flex flex-1 items-center justify-center p-8 text-center">
+                  <div className="max-w-sm rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-6 shadow-sm">
+                    <p className="text-base font-semibold">No page open</p>
+                    <p className="mt-1 text-sm text-[var(--ink-text-muted)]">
+                      Create a new page to start writing.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={handleAddPageAfterActive}
+                      className="mt-4 rounded-lg bg-[var(--ink-accent)] px-4 py-2 text-sm font-medium text-white"
+                    >
+                      New page
+                    </button>
+                  </div>
+                </div>
+              )
+            }
+          />
         </main>
       </div>
 
       {/* Bottom Status Bar */}
-      {statusBarVisible && activePage && (
+      {!teachingMode && statusBarVisible && activePage && (
         <footer className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 text-[11px] text-[var(--ink-text-muted)]">
           <div className="flex min-w-0 items-center gap-3 truncate">
             <span className="font-medium text-[var(--ink-text)] truncate">
@@ -5119,6 +7198,238 @@ export const InkdeskWorkspace: React.FC = () => {
         onPermanentDeleteNotebook={handlePermanentDeleteNotebook}
         onPermanentDeleteSection={handlePermanentDeleteSection}
         onPermanentDeletePage={handlePermanentDeletePage}
+      />
+
+      {/* Day 6 Modals: Image Crop, Audio/Video Recorder, PDF Choice, Document Preview & Error Alert */}
+      <ImageCropModal
+        image={croppingImage}
+        onApplyCrop={handleApplyImageCrop}
+        onClose={() => setCroppingImage(null)}
+      />
+
+      <RecorderModal
+        open={recorderModal.open}
+        initialMode={recorderModal.mode}
+        onSaveRecording={handleSaveRecording}
+        onClose={() => setRecorderModal((r) => ({ ...r, open: false }))}
+      />
+
+      <PdfInsertChoiceModal
+        pendingPdf={pendingPdfChoice}
+        onOpenInViewer={() => {
+          const pending = pendingPdfChoice;
+          setPendingPdfChoice(null);
+          if (pending) {
+            openAssetInReferenceViewer({
+              id: pending.assetId,
+              name: pending.fileName,
+              mimeType: pending.mimeType,
+            });
+          }
+        }}
+        onInsertPrintout={() => {
+          const pending = pendingPdfChoice;
+          setPendingPdfChoice(null);
+          if (pending) {
+            void handleInsertPdfAsPrintout(pending.assetId, pending.fileName, pending.atPt);
+          }
+        }}
+        onAttachFile={() => {
+          const pending = pendingPdfChoice;
+          setPendingPdfChoice(null);
+          if (pending) {
+            handleAttachFileCard(
+              {
+                id: pending.assetId,
+                name: pending.fileName,
+                mimeType: pending.mimeType,
+                size: pending.byteSize,
+              },
+              pending.atPt,
+            );
+          }
+        }}
+        onCancel={() => setPendingPdfChoice(null)}
+      />
+
+      <DocumentPreviewModal
+        attachment={previewAttachment}
+        isReadOnly={isReadOnly}
+        onClose={() => setPreviewAttachment(null)}
+        onInsertPdfPrintout={(assetId, fileName) =>
+          void handleInsertPdfAsPrintout(assetId, fileName)
+        }
+        onInsertWordText={(plainText) => handleCreateTextBox(plainText)}
+        onInsertExcelCells={handleInsertExcelSelectionAsTable}
+      />
+
+      {/* Day 8 Modal: Lesson Workspaces */}
+      <LessonWorkspacesModal
+        open={lessonsModalOpen}
+        lessons={lessons}
+        activeLessonId={settings.activeLessonId ?? null}
+        currentLayout={splitLayout}
+        currentReferenceCount={(settings.referenceTabs ?? []).length}
+        currentBoardPageCount={activePages.length}
+        defaultLessonName={
+          activeSection && activePage
+            ? `${activeSection.title} — ${activePage.title}`
+            : activeNotebook?.title ?? 'Lesson 1'
+        }
+        isReadOnly={isReadOnly}
+        onClose={() => setLessonsModalOpen(false)}
+        onSaveNewLesson={handleSaveNewLesson}
+        onUpdateActiveLesson={handleUpdateActiveLesson}
+        onOpenLesson={handleOpenLesson}
+        onRenameLesson={handleRenameLesson}
+        onDeleteLesson={handleDeleteLesson}
+      />
+
+      {fileErrorModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="file-error-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--ink-danger)]/40 bg-[var(--ink-surface)] p-5 text-[var(--ink-text)] shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-danger)]" />
+              <div className="min-w-0 flex-1">
+                <h2 id="file-error-title" className="text-sm font-semibold">
+                  {fileErrorModal.title}
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-text-muted)]">
+                  {fileErrorModal.message}
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setFileErrorModal(null)}
+                className="rounded-lg bg-[var(--ink-accent)] px-4 py-1.5 text-xs font-semibold text-white"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Day 9: Floating Toolbar (active-panel aware, 4-side dockable, Key F) */}
+      {activePage && (
+        <FloatingToolbar
+          config={floatingToolbarConfig}
+          toolbarStyle={settings.toolbarStyle ?? 'compact'}
+          isReadOnly={isReadOnly}
+          isPenDown={isPenDown}
+          isReferenceActive={isReferenceUndoActive}
+          pdfBridge={pdfUndoBridge}
+          activeTool={settings.activeTool ?? 'pen'}
+          selectionMode={settings.selectionMode ?? 'lasso'}
+          activeShapeKind={settings.activeShapeKind ?? 'rectangle'}
+          penColour={settings.defaultPenColour}
+          penWidth={settings.defaultPenWidth}
+          highlighterColour={settings.highlighterColour ?? HIGHLIGHTER_COLOURS[0].value}
+          highlighterWidth={settings.highlighterWidth ?? HIGHLIGHTER_WIDTH_PRESETS[1].units}
+          rulerVisible={rulerState.visible}
+          protractorVisible={protractorState.visible}
+          boardCanUndo={boardCanUndo}
+          boardCanRedo={boardCanRedo}
+          boardZoom={activeViewport.zoom}
+          boardPageIndex={activePages.findIndex((p) => p.id === activePage.id)}
+          boardPageCount={activePages.length}
+          onConfigChange={updateFloatingToolbar}
+          onSelectBoardTool={(tool, selMode) => {
+            const patch: Partial<AppSettings> = { activeTool: tool };
+            if (selMode) patch.selectionMode = selMode;
+            updateSettings(patch);
+          }}
+          onSelectBoardShape={(kind) =>
+            updateSettings({ activeTool: 'shape', activeShapeKind: kind })
+          }
+          onBoardColourChange={(colour) => {
+            if ((settings.activeTool ?? 'pen') === 'highlighter') {
+              updateSettings({ highlighterColour: colour });
+            } else {
+              updateSettings({ defaultPenColour: colour, shapeStrokeColour: colour });
+            }
+          }}
+          onBoardWidthChange={(width) => {
+            if ((settings.activeTool ?? 'pen') === 'highlighter') {
+              updateSettings({ highlighterWidth: width });
+            } else {
+              updateSettings({ defaultPenWidth: width });
+            }
+          }}
+          onToggleRuler={() => setRulerState((r) => ({ ...r, visible: !r.visible }))}
+          onToggleProtractor={() =>
+            setProtractorState((p) => ({ ...p, visible: !p.visible }))
+          }
+          onOpenEquation={() => setEquationModalState({ open: true, editing: null })}
+          onBoardUndo={handleUndo}
+          onBoardRedo={handleRedo}
+          onBoardZoomChange={(z) => handleViewportChange(activePage.id, { zoom: z })}
+          onBoardFitPage={() =>
+            handleViewportChange(activePage.id, { zoom: fitMetrics.fitPageZoom })
+          }
+          onPrevBoardPage={() => {
+            const idx = activePages.findIndex((p) => p.id === activePage.id);
+            if (idx > 0) selectPage(activePages[idx - 1].id);
+          }}
+          onNextBoardPage={() => {
+            const idx = activePages.findIndex((p) => p.id === activePage.id);
+            if (idx >= 0 && idx < activePages.length - 1) selectPage(activePages[idx + 1].id);
+          }}
+          onAddBoardPage={handleAddPageAfterActive}
+          onRequestClearPage={() => setClearTargetPage(activePage)}
+        />
+      )}
+
+      {/* Day 9: Screen & Microphone Recorder */}
+      <ScreenRecorderBar
+        open={screenRecorderOpen}
+        onClose={() => setScreenRecorderOpen(false)}
+      />
+
+      {/* Day 10 Modals: Export & Backup, Import, and Full Settings & Shortcuts */}
+      <ExportModal
+        open={exportModalState.open}
+        initialScope={exportModalState.scope}
+        initialFormat={exportModalState.format}
+        activeNotebook={activeNotebook}
+        activeSection={activeSection}
+        activePage={activePage}
+        sectionPages={activePages}
+        notebookPages={allActivePages}
+        allElements={elements}
+        displayName={settings.displayName?.trim() || undefined}
+        referencePdfTabs={(settings.referenceTabs ?? []).filter((t) => t.kind === 'pdf')}
+        activeReferenceTabId={settings.activeReferenceTabId ?? null}
+        onClose={() => setExportModalState((s) => ({ ...s, open: false }))}
+        onFlushPending={flushSave}
+        onBackupCompleted={handleBackupCompleted}
+      />
+
+      <ImportModal
+        open={importModalOpen}
+        isReadOnly={isReadOnly}
+        onClose={() => setImportModalOpen(false)}
+        onBackupImported={handleBackupImported}
+        onImportDocumentOrMedia={(file) => ingestSingleFile(file)}
+      />
+
+      <SettingsModal
+        open={settingsModalState.open}
+        initialTab={settingsModalState.tab}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        onApplyWorkspaceDefaultsToActivePage={handleApplyWorkspaceDefaultsToActivePage}
+        onOpenBackupExport={() =>
+          setExportModalState({ open: true, scope: 'notebook', format: 'backup' })
+        }
+        onClose={() => setSettingsModalState((s) => ({ ...s, open: false }))}
       />
 
       {/* Toast / Undo notification */}

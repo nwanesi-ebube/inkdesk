@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MAX_ZOOM, MIN_ZOOM, UNITS_PER_CM, UNITS_PER_MM } from '../../constants/app';
 import type {
   ActiveCanvasTool,
+  AttachmentElement,
   BookmarkElement,
   CompassState,
   ConnectorEndpointAnchor,
@@ -9,12 +10,15 @@ import type {
   EraserMode,
   EraserTarget,
   FingerAction,
+  ImageElement,
+  MediaElement,
   Page,
   PageBreakElement,
   PageElement,
   PageViewportState,
   PenToolKind,
   Point2D,
+  PrintoutElement,
   ProtractorState,
   RulerState,
   SelectionMode,
@@ -56,7 +60,11 @@ import {
   renderShapeElement,
 } from '../shapes/shapeEngine';
 import { recognizeStrokeAsShape } from '../shapes/shapeRecognition';
+import { AttachmentItem } from '../insert/AttachmentItem';
 import { BookmarkItem, PageBreakItem } from '../insert/BookmarkPageBreakItem';
+import { ImageItem } from '../insert/ImageItem';
+import { MediaItem } from '../insert/MediaItem';
+import { PrintoutItem } from '../insert/PrintoutItem';
 import { EquationItem } from '../text/EquationItem';
 import { type ActiveTextBoxHandle, TextBoxItem } from '../text/TextBoxItem';
 import { InstrumentsOverlay, snapPointToRuler } from './InstrumentsOverlay';
@@ -130,6 +138,12 @@ interface PageCanvasProps {
   onEditorSelectionChange: (id: string) => void;
   onRequestUndo: () => void;
   onRequestRedo: () => void;
+  onCropImage: (el: ImageElement) => void;
+  onOpenImageInViewer?: (el: ImageElement) => void;
+  onPreviewAttachment: (el: AttachmentElement) => void;
+  onInsertPdfAsPrintouts: (el: AttachmentElement) => void;
+  onDropFiles: (files: FileList | File[], atPt?: Point2D) => void;
+  onPenActivityChange?: (penDown: boolean) => void;
 }
 
 interface VisibleRect {
@@ -203,7 +217,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onEditorSelectionChange,
   onRequestUndo,
   onRequestRedo,
+  onCropImage,
+  onOpenImageInViewer,
+  onPreviewAttachment,
+  onInsertPdfAsPrintouts,
+  onDropFiles,
+  onPenActivityChange,
 }) => {
+  const [fileDragOver, setFileDragOver] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageWrapperRef = useRef<HTMLDivElement | null>(null);
   const paperCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -228,7 +249,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   // Active gesture refs (no React re-render on pointermove)
   const gestureModeRef = useRef<
-    'none' | 'draw' | 'erase' | 'pan' | 'pinch' | 'select' | 'transform' | 'shape' | 'pointer' | 'laser'
+    | 'none'
+    | 'draw'
+    | 'erase'
+    | 'pan'
+    | 'pinch'
+    | 'select'
+    | 'transform'
+    | 'shape'
+    | 'pointer'
+    | 'line-pointer'
+    | 'laser'
   >('none');
   const activePointerIdRef = useRef<number | null>(null);
   const activeInputTypeRef = useRef<StrokeInputType>('mouse');
@@ -281,6 +312,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   // Pointer & Laser transient overlay state
   const pointerSpotRef = useRef<Point2D | null>(null);
+  const linePointerRef = useRef<{ start: Point2D; end: Point2D } | null>(null);
   const laserTrailRef = useRef<{ x: number; y: number; time: number }[]>([]);
   const laserRafRef = useRef<number | null>(null);
 
@@ -606,13 +638,28 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     redrawStaticImmediate();
   }, [redrawStaticImmediate, elements]);
 
+  const wasCollapsedRef = useRef(false);
+  const latestViewportRef = useRef(viewport);
+  latestViewportRef.current = viewport;
+
   // ResizeObserver + DPR monitor change listener
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
 
-    updateFitMetrics();
+    if (scroller.clientWidth >= 16 && scroller.clientHeight >= 16) {
+      updateFitMetrics();
+    }
     const ro = new ResizeObserver(() => {
+      if (scroller.clientWidth < 16 || scroller.clientHeight < 16) {
+        wasCollapsedRef.current = true;
+        return;
+      }
+      if (wasCollapsedRef.current) {
+        wasCollapsedRef.current = false;
+        scroller.scrollLeft = latestViewportRef.current.scrollLeft;
+        scroller.scrollTop = latestViewportRef.current.scrollTop;
+      }
       updateFitMetrics();
       scheduleStaticRedraw();
     });
@@ -857,21 +904,69 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ctx.restore();
     }
 
-    // 5. Presentation Pointer spotlight ring
+    // 5. Presentation Spotlight ring + subtle dim surround
     if (gestureModeRef.current === 'pointer' && pointerSpotRef.current) {
       const sp = pointerSpotRef.current;
+      const vr = visRectRef.current;
+      const radius = 58 / zoom;
       ctx.save();
-      ctx.fillStyle = 'rgba(234, 179, 8, 0.35)';
-      ctx.strokeStyle = '#CA8A04';
-      ctx.lineWidth = 2.5 / zoom;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 16 / zoom, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.rect(vr.left, vr.top, vr.width, vr.height);
+      ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2, true);
+      ctx.fill('evenodd');
+
+      ctx.strokeStyle = '#FACC15';
+      ctx.lineWidth = 3 / zoom;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = '#EAB308';
+
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.9)';
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 4 / zoom, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, 4.5 / zoom, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+    }
+
+    // 5b. Straight-line pointer (transient, never saved)
+    if (gestureModeRef.current === 'line-pointer' && linePointerRef.current) {
+      const { start, end } = linePointerRef.current;
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const len = Math.hypot(dx, dy);
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(34, 83, 200, 0.35)';
+      ctx.lineWidth = 9 / zoom;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 3 / zoom;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+
+      if (len > 8 / zoom) {
+        const angle = Math.atan2(dy, dx);
+        const head = 14 / zoom;
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.moveTo(end.x, end.y);
+        ctx.lineTo(end.x - head * Math.cos(angle - Math.PI / 6), end.y - head * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(end.x - head * Math.cos(angle + Math.PI / 6), end.y - head * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.arc(end.x, end.y, 5 / zoom, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -1147,6 +1242,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     selectPointsRef.current = [];
     transformStateRef.current = null;
     pointerSpotRef.current = null;
+    linePointerRef.current = null;
+    onPenActivityChange?.(false);
     clearStillTimer();
     updateRulerReadout(null, null, null);
     setLiveGuides([]);
@@ -1166,7 +1263,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       eraseDirtyRef.current = false;
       scheduleStaticRedraw();
     }
-  }, [scheduleStaticRedraw, updateRulerReadout]);
+  }, [onPenActivityChange, scheduleStaticRedraw, updateRulerReadout]);
 
   const commitFreeformPolygon = useCallback(
     (pts: Point2D[]) => {
@@ -1270,13 +1367,26 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       return;
     }
 
-    // Presentation pointer & laser work even in read-only mode
+    // Presentation pointer, straight-line pointer & laser work even in read-only mode
     if (activeTool === 'pointer') {
       e.preventDefault();
       pageWrapperRef.current?.setPointerCapture(e.pointerId);
       activePointerIdRef.current = e.pointerId;
       gestureModeRef.current = 'pointer';
       pointerSpotRef.current = toPagePoint(e.clientX, e.clientY, e);
+      onPenActivityChange?.(true);
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (activeTool === 'line-pointer') {
+      e.preventDefault();
+      pageWrapperRef.current?.setPointerCapture(e.pointerId);
+      activePointerIdRef.current = e.pointerId;
+      gestureModeRef.current = 'line-pointer';
+      const pt = toPagePoint(e.clientX, e.clientY, e);
+      linePointerRef.current = { start: pt, end: pt };
+      onPenActivityChange?.(true);
       scheduleLiveDraw();
       return;
     }
@@ -1288,6 +1398,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       gestureModeRef.current = 'laser';
       const pt = toPagePoint(e.clientX, e.clientY, e);
       laserTrailRef.current.push({ x: pt.x, y: pt.y, time: Date.now() });
+      onPenActivityChange?.(true);
       ensureLaserFadeLoop();
       return;
     }
@@ -1318,6 +1429,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     pageWrapperRef.current?.setPointerCapture(e.pointerId);
     activePointerIdRef.current = e.pointerId;
     activeInputTypeRef.current = pointerType;
+    onPenActivityChange?.(true);
 
     // 1. ERASER
     if (isErasing) {
@@ -1537,6 +1649,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (gestureModeRef.current === 'pointer') {
       e.preventDefault();
       pointerSpotRef.current = toPagePoint(e.clientX, e.clientY, e);
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (gestureModeRef.current === 'line-pointer' && linePointerRef.current) {
+      e.preventDefault();
+      linePointerRef.current = {
+        ...linePointerRef.current,
+        end: toPagePoint(e.clientX, e.clientY, e),
+      };
       scheduleLiveDraw();
       return;
     }
@@ -1782,9 +1904,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     lastErasePtRef.current = null;
     clearStillTimer();
     updateRulerReadout(null, null, null);
+    onPenActivityChange?.(false);
 
     if (mode === 'pointer') {
       pointerSpotRef.current = null;
+      scheduleLiveDraw();
+      return;
+    }
+
+    if (mode === 'line-pointer') {
+      linePointerRef.current = null;
       scheduleLiveDraw();
       return;
     }
@@ -2024,15 +2153,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       : 'grab'
     : activeTool === 'pointer' || activeTool === 'laser'
       ? 'none'
-      : isReadOnly
-        ? 'not-allowed'
-        : activeTool === 'eraser'
-          ? 'none'
-          : activeTool === 'text'
-            ? 'text'
-            : activeTool === 'select'
-              ? 'default'
-              : 'crosshair';
+      : activeTool === 'line-pointer'
+        ? 'crosshair'
+        : isReadOnly
+          ? 'not-allowed'
+          : activeTool === 'eraser'
+            ? 'none'
+            : activeTool === 'text'
+              ? 'text'
+              : activeTool === 'select'
+                ? 'default'
+                : 'crosshair';
 
   const hasElements = elements.length > 0;
   const isObjectMode = activeTool === 'select' || activeTool === 'text';
@@ -2066,15 +2197,88 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     [elements],
   );
 
+  const printoutElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is PrintoutElement => e.type === 'printout')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const imageElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is ImageElement => e.type === 'image')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const mediaElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is MediaElement => e.type === 'media')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+  const attachmentElements = useMemo(
+    () =>
+      elements
+        .filter((e): e is AttachmentElement => e.type === 'attachment')
+        .sort((a, b) => a.layerOrder - b.layerOrder),
+    [elements],
+  );
+
+  const handleCanvasDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isReadOnly) return;
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!fileDragOver) setFileDragOver(true);
+    }
+  };
+
+  const handleCanvasDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setFileDragOver(false);
+    }
+  };
+
+  const handleCanvasDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    setFileDragOver(false);
+    if (isReadOnly) return;
+    const files = e.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const wrapper = pageWrapperRef.current;
+    let dropPt: Point2D | undefined;
+    if (wrapper) {
+      const rect = wrapper.getBoundingClientRect();
+      dropPt = {
+        x: Math.max(16, Math.round((e.clientX - rect.left) / zoom)),
+        y: Math.max(16, Math.round((e.clientY - rect.top) / zoom)),
+      };
+    }
+    onDropFiles(files, dropPt);
+  };
+
   return (
     <div
       ref={scrollRef}
       onScroll={handleScroll}
       onWheel={handleWheel}
+      onDragOver={handleCanvasDragOver}
+      onDragLeave={handleCanvasDragLeave}
+      onDrop={handleCanvasDrop}
       className="relative flex-1 overflow-auto bg-[var(--ink-desk)] p-6 sm:p-8 focus:outline-none"
       tabIndex={0}
       aria-label={`Canvas workspace for ${page.title}`}
     >
+      {fileDragOver && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--ink-accent)]/12 backdrop-blur-[1px]">
+          <div className="rounded-2xl border-2 border-dashed border-[var(--ink-accent)] bg-[var(--ink-surface)] px-6 py-4 text-sm font-semibold text-[var(--ink-accent)] shadow-xl">
+            Drop images, audio, video, PDF, or documents onto “{page.title}”
+          </div>
+        </div>
+      )}
       <div className="mx-auto flex min-h-full items-start justify-center">
         <div
           ref={pageWrapperRef}
@@ -2102,7 +2306,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             className="pointer-events-none absolute z-0 block"
           />
 
-          {/* Layer 2: Inserted Objects (Text boxes, Tables, Equations, Bookmarks, Page breaks) */}
+          {/* Layer 2: Inserted Objects (Printouts, Images, Media, Attachments, Text, Equations, Bookmarks, Page breaks) */}
           <div
             className="pointer-events-none absolute top-0 left-0 z-10"
             style={{
@@ -2112,6 +2316,138 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               transformOrigin: '0 0',
             }}
           >
+            {printoutElements.map((po) => (
+              <PrintoutItem
+                key={po.id}
+                element={po}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(po.id)}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onUpdateGeometry={(orig, nextPos, nextSize, label) =>
+                  onUpdateElements(
+                    [orig],
+                    [{ ...orig, position: nextPos, size: nextSize, updatedAt: Date.now() }],
+                    label,
+                  )
+                }
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+
+            {imageElements.map((imgEl) => (
+              <ImageItem
+                key={imgEl.id}
+                element={imgEl}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(imgEl.id)}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onCropImage={onCropImage}
+                onOpenInViewer={onOpenImageInViewer}
+                onUpdateGeometry={(orig, nextPos, nextSize, label) =>
+                  onUpdateElements(
+                    [orig],
+                    [{ ...orig, position: nextPos, size: nextSize, updatedAt: Date.now() }],
+                    label,
+                  )
+                }
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+
+            {mediaElements.map((med) => (
+              <MediaItem
+                key={med.id}
+                element={med}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(med.id)}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onUpdateGeometry={(orig, nextPos, nextSize, label) =>
+                  onUpdateElements(
+                    [orig],
+                    [{ ...orig, position: nextPos, size: nextSize, updatedAt: Date.now() }],
+                    label,
+                  )
+                }
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+
+            {attachmentElements.map((att) => (
+              <AttachmentItem
+                key={att.id}
+                element={att}
+                zoom={zoom}
+                activeTool={activeTool}
+                isSelected={selectedSet.has(att.id)}
+                isReadOnly={isReadOnly}
+                snapToGrid={snapToGrid}
+                gridSize={GRID_SNAP_UNITS}
+                onSelect={(id, additive) => {
+                  onStartTextEdit(null);
+                  if (additive) {
+                    const next = new Set(selectedIds);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    onSelectIds(Array.from(next));
+                  } else {
+                    onSelectIds([id]);
+                  }
+                }}
+                onPreviewAttachment={onPreviewAttachment}
+                onInsertPdfAsPrintouts={onInsertPdfAsPrintouts}
+                onUpdatePosition={(orig, nextPos) =>
+                  onUpdateElements(
+                    [orig],
+                    [{ ...orig, position: nextPos, updatedAt: Date.now() }],
+                    'Move attachment',
+                  )
+                }
+                onDelete={onDeleteObjectElement}
+              />
+            ))}
+
             {pageBreakElements.map((pb) => (
               <PageBreakItem
                 key={pb.id}

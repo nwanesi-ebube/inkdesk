@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import {
   Bookmark,
   Calendar,
   Clock,
   Columns,
+  FileUp,
+  Film,
+  ImagePlus,
   Link2,
+  Mic,
   Plus,
   Rows,
   Scissors,
@@ -14,6 +18,7 @@ import {
   Table2,
   Trash2,
   Type,
+  Video,
   X,
 } from 'lucide-react';
 import type { BookmarkElement } from '../../types/inkdesk';
@@ -34,6 +39,8 @@ interface InsertRibbonProps {
   onInsertTextAtCursor: (text: string) => void;
   onOpenEquationModal: () => void;
   onFlushTextEdits: () => void;
+  onUploadFiles: (files: FileList | File[]) => void;
+  onOpenRecorder: (mode: 'audio' | 'video') => void;
 }
 
 export const InsertRibbon: React.FC<InsertRibbonProps> = ({
@@ -50,7 +57,13 @@ export const InsertRibbon: React.FC<InsertRibbonProps> = ({
   onInsertTextAtCursor,
   onOpenEquationModal,
   onFlushTextEdits,
+  onUploadFiles,
+  onOpenRecorder,
 }) => {
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+
   const [tableMenuOpen, setTableMenuOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('https://');
@@ -126,6 +139,105 @@ export const InsertRibbon: React.FC<InsertRibbonProps> = ({
       >
         <Sigma className="h-3.5 w-3.5" />
         <span>Equation</span>
+      </button>
+
+      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+      {/* Hidden file inputs for Image, Audio/Video, and Documents/Files */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={mediaInputRef}
+        type="file"
+        accept="audio/*,video/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={docInputRef}
+        type="file"
+        accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Media & Document Insertion */}
+      <button
+        type="button"
+        disabled={isReadOnly}
+        onClick={() => imageInputRef.current?.click()}
+        title="Insert PNG, JPG, WEBP, or animated GIF (or drag & drop / paste)"
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40 whitespace-nowrap"
+      >
+        <ImagePlus className="h-3.5 w-3.5" />
+        <span>Image</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isReadOnly}
+        onClick={() => mediaInputRef.current?.click()}
+        title="Insert audio or video file"
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40 whitespace-nowrap"
+      >
+        <Film className="h-3.5 w-3.5" />
+        <span>Audio / Video</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isReadOnly}
+        onClick={() => onOpenRecorder('audio')}
+        title="Record microphone audio onto the page"
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40 whitespace-nowrap"
+      >
+        <Mic className="h-3.5 w-3.5 text-rose-600" />
+        <span>Record audio</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isReadOnly}
+        onClick={() => onOpenRecorder('video')}
+        title="Record webcam video onto the page"
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40 whitespace-nowrap"
+      >
+        <Video className="h-3.5 w-3.5 text-rose-600" />
+        <span>Record video</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={isReadOnly}
+        onClick={() => docInputRef.current?.click()}
+        title="Insert PDF (printout or file), Word (.docx), Excel (.xlsx), PowerPoint, or any file"
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ink-accent)]/45 bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-accent)] hover:bg-[var(--ink-accent)]/10 disabled:opacity-40 whitespace-nowrap"
+      >
+        <FileUp className="h-3.5 w-3.5" />
+        <span>Document / File</span>
       </button>
 
       <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />

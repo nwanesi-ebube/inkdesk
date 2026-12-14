@@ -148,6 +148,7 @@ export type ActiveCanvasTool =
   | 'text'
   | 'shape'
   | 'pointer'
+  | 'line-pointer'
   | 'laser';
 
 export type SelectionMode = 'lasso' | 'rect';
@@ -275,6 +276,9 @@ export interface ImageElement extends BaseElement {
   type: 'image';
   assetId: string;
   crop?: { x: number; y: number; width: number; height: number };
+  naturalWidth?: number;
+  naturalHeight?: number;
+  title?: string;
 }
 
 export interface MediaElement extends BaseElement {
@@ -282,6 +286,8 @@ export interface MediaElement extends BaseElement {
   assetId: string;
   mediaKind: 'audio' | 'video';
   title: string;
+  mimeType?: string;
+  byteSize?: number;
 }
 
 export interface AttachmentElement extends BaseElement {
@@ -297,6 +303,8 @@ export interface PrintoutElement extends BaseElement {
   assetId: string;
   pageNumber: number;
   label: string;
+  pdfPageWidth?: number;
+  pdfPageHeight?: number;
 }
 
 export type PageElement =
@@ -319,6 +327,7 @@ export interface Asset {
   size: number;
   data: Blob;
   createdAt: number;
+  hash?: string;
 }
 
 export interface PdfDocument {
@@ -326,21 +335,44 @@ export interface PdfDocument {
   assetId: string;
   name: string;
   pageCount: number;
+  viewerRotation?: number; // 0 | 90 | 180 | 270
+  viewerZoom?: number;
+  lastPage?: number;
   createdAt: number;
   updatedAt: number;
 }
+
+export type PdfAnnotationKind =
+  | 'highlight'
+  | 'underline'
+  | 'strikethrough'
+  | 'pen'
+  | 'highlighter'
+  | 'shape'
+  | 'sticky-note'
+  | 'comment';
 
 export interface PdfAnnotation {
   id: string;
   pdfDocumentId: string;
   pageNumber: number;
-  kind: string;
+  kind: PdfAnnotationKind | string;
   colour: string;
   opacity: number;
-  bounds: { x: number; y: number; width: number; height: number }; // PDF page units
+  bounds: { x: number; y: number; width: number; height: number }; // PDF page units (72 pt/in)
   payload: Record<string, unknown>;
   createdAt: number;
   updatedAt: number;
+}
+
+export type ReferenceFileKind = 'pdf' | 'image' | 'docx' | 'xlsx';
+
+export interface ReferenceTab {
+  id: string; // matches assetId for deduplicated open tabs
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  kind: ReferenceFileKind;
 }
 
 export interface RulerState {
@@ -367,11 +399,111 @@ export interface CompassState {
   armAngleDeg: number;
 }
 
+export type SplitViewMode = 'board' | 'reference' | 'split';
+export type SplitOrientation = 'horizontal' | 'vertical';
+export type ActiveSplitPane = 'board' | 'reference';
+
+export interface SplitLayoutConfig {
+  viewMode: SplitViewMode;
+  orientation: SplitOrientation;
+  swapped: boolean;
+  dividerRatio: number; // 0.2 .. 0.8 fraction allocated to the first pane
+  activePane: ActiveSplitPane;
+  collapsedPane: 'none' | 'board' | 'reference';
+}
+
+export interface LessonWorkspaceSnapshot {
+  pages: Page[];
+  elements: PageElement[];
+}
+
+export interface LessonWorkspace {
+  id: string;
+  name: string;
+  notebookId: string;
+  sectionId: string;
+  activePageId: string | null;
+  boardPageIds: string[];
+  referenceTabs: ReferenceTab[];
+  activeReferenceTabId: string | null;
+  referencePageStates?: Record<
+    string,
+    { pageNumber: number; zoom: number; rotation: number }
+  >;
+  boardViewports?: Record<string, PageViewportState>;
+  splitLayout: SplitLayoutConfig;
+  snapshot?: LessonWorkspaceSnapshot;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type FloatingToolbarDock = 'float' | 'left' | 'right' | 'top' | 'bottom';
+
+export interface FloatingToolbarConfig {
+  visible: boolean;
+  dock: FloatingToolbarDock;
+  x: number;
+  y: number;
+  collapsed: boolean;
+  autoHide: boolean;
+}
+
+export type ShortcutActionId =
+  | 'undo'
+  | 'redo'
+  | 'copy'
+  | 'cut'
+  | 'paste'
+  | 'duplicate'
+  | 'group'
+  | 'ungroup'
+  | 'deleteSelection'
+  | 'toggleFloatingToolbar'
+  | 'toggleSidebar'
+  | 'toolPen'
+  | 'toolHighlighter'
+  | 'toolEraser'
+  | 'toolSelect'
+  | 'toolText'
+  | 'toolShape'
+  | 'toolLaser'
+  | 'newPage'
+  | 'exportModal'
+  | 'printPage'
+  | 'openSettings'
+  | 'teachingMode';
+
+export type KeyboardShortcutsMap = Record<ShortcutActionId, string>;
+
+export type InterfaceFontSize = 14 | 15 | 16 | 18;
+export type ToolbarStyle = 'compact' | 'labelled';
+
+export interface WorkspaceDefaultsConfig {
+  pageSize: PageSizePreset;
+  orientation: PageOrientation;
+  customWidth?: number;
+  customHeight?: number;
+  paper: PaperConfig;
+  defaultZoom: number;
+  splitOrientation: SplitOrientation;
+  splitDividerRatio: number;
+}
+
+export interface TeachingDefaultsConfig {
+  autoFitOnEnter: boolean;
+  showFloatingToolbarOnEnter: boolean;
+  defaultBoardPaper: 'keep' | 'whiteboard' | 'graph';
+  defaultPointerTool: 'laser' | 'pointer' | 'pen';
+}
+
 export interface AppSettings {
   id: 'app-settings';
   schemaVersion: number;
   theme: ThemePreset;
   customAccent: string;
+  displayName?: string;
+  interfaceFontSizePx?: InterfaceFontSize;
+  toolbarStyle?: ToolbarStyle;
   defaultPenColour: string;
   defaultPenWidth: number;
   activeTool?: ActiveCanvasTool;
@@ -407,6 +539,17 @@ export interface AppSettings {
   interfaceDensity?: InterfaceDensity;
   pageSortBy?: PageSortBy;
   recentPageIds?: string[];
+  referenceTabs?: ReferenceTab[];
+  activeReferenceTabId?: string | null;
+  referenceViewerOpen?: boolean;
+  splitLayout?: SplitLayoutConfig;
+  activeLessonId?: string | null;
+  floatingToolbar?: FloatingToolbarConfig;
+  workspaceDefaults?: WorkspaceDefaultsConfig;
+  teachingDefaults?: TeachingDefaultsConfig;
+  shortcuts?: Partial<KeyboardShortcutsMap>;
+  lastBackupAt?: number | null;
+  backupReminderDismissedAt?: number | null;
   activeNotebookId: string | null;
   activeSectionId: string | null;
   activePageId: string | null;

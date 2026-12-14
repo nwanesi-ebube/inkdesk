@@ -1,5 +1,5 @@
 export const APP_NAME = 'Inkdesk' as const;
-export const SCHEMA_VERSION = 1 as const;
+export const SCHEMA_VERSION = 2 as const;
 
 // 96 page units = 1 inch; 3.7795275591 page units = 1 mm
 export const UNITS_PER_INCH = 96;

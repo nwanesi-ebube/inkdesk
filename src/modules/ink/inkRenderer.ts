@@ -1,12 +1,16 @@
 import { getStroke } from 'perfect-freehand';
 import { PAGE_SIZES, UNITS_PER_MM } from '../../constants/app';
 import type {
+  AttachmentElement,
   BookmarkElement,
   EquationElement,
+  ImageElement,
+  MediaElement,
   Page,
   PageBreakElement,
   PageElement,
   PenToolKind,
+  PrintoutElement,
   ShapeElement,
   StrokeElement,
   StrokeInputType,
@@ -585,7 +589,16 @@ export function renderPageElementsVisible(
   const ordered = [...elements].sort((a, b) => a.layerOrder - b.layerOrder);
   const highlighterStrokes: StrokeElement[] = [];
   const foregroundElements: (StrokeElement | ShapeElement)[] = [];
-  const domPreviewElements: (TextElement | EquationElement | BookmarkElement | PageBreakElement)[] = [];
+  const domPreviewElements: (
+    | TextElement
+    | EquationElement
+    | BookmarkElement
+    | PageBreakElement
+    | ImageElement
+    | MediaElement
+    | AttachmentElement
+    | PrintoutElement
+  )[] = [];
 
   for (const el of ordered) {
     if (el.type === 'stroke') {
@@ -619,7 +632,11 @@ export function renderPageElementsVisible(
       (el.type === 'text' ||
         el.type === 'equation' ||
         el.type === 'bookmark' ||
-        el.type === 'page-break')
+        el.type === 'page-break' ||
+        el.type === 'image' ||
+        el.type === 'media' ||
+        el.type === 'attachment' ||
+        el.type === 'printout')
     ) {
       domPreviewElements.push(el);
     }
@@ -645,6 +662,33 @@ export function renderPageElementsVisible(
         ctx.save();
         ctx.fillStyle = obj.colour || '#2253C8';
         ctx.fillRect(obj.position.x, obj.position.y, 16, 22);
+        ctx.restore();
+      } else if (obj.type === 'printout') {
+        ctx.save();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
+        ctx.strokeRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
+        ctx.fillStyle = '#64748B';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(obj.label.slice(0, 24), obj.position.x + 12, obj.position.y + 24);
+        ctx.restore();
+      } else if (obj.type === 'image') {
+        ctx.save();
+        ctx.fillStyle = darkPaper ? 'rgba(148,163,184,0.22)' : 'rgba(226,232,240,0.9)';
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
+        ctx.strokeRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
+        ctx.restore();
+      } else if (obj.type === 'media' || obj.type === 'attachment') {
+        ctx.save();
+        ctx.fillStyle = darkPaper ? '#1E293B' : '#F1F5F9';
+        ctx.strokeStyle = '#2253C8';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
+        ctx.strokeRect(obj.position.x, obj.position.y, obj.size.width, obj.size.height);
         ctx.restore();
       } else if (obj.type === 'text' || obj.type === 'equation') {
         ctx.save();

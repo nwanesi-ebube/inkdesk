@@ -9,20 +9,56 @@ import {
 } from '../../constants/app';
 import type {
   AppSettings,
+  FloatingToolbarConfig,
   Notebook,
   Page,
   PageElement,
   PaperConfig,
   Section,
+  SplitLayoutConfig,
+  TeachingDefaultsConfig,
+  WorkspaceDefaultsConfig,
 } from '../../types/inkdesk';
-import { db } from './db';
+import { createDefaultShortcuts } from '../settings/shortcuts';
+import {
+  indexedDbStorageAdapter,
+  type NotebookStorageAdapter,
+  type SnapshotPatch,
+  type WorkspaceSnapshot,
+} from './storageAdapter';
 
-export interface WorkspaceSnapshot {
-  notebooks: Notebook[];
-  sections: Section[];
-  pages: Page[];
-  elements: PageElement[];
-  settings: AppSettings;
+export type { WorkspaceSnapshot };
+
+let activeAdapter: NotebookStorageAdapter = indexedDbStorageAdapter;
+
+export function getStorageAdapter(): NotebookStorageAdapter {
+  return activeAdapter;
+}
+
+export function setStorageAdapter(adapter: NotebookStorageAdapter): void {
+  activeAdapter = adapter;
+}
+
+export function createDefaultSplitLayout(): SplitLayoutConfig {
+  return {
+    viewMode: 'board',
+    orientation: 'horizontal',
+    swapped: false,
+    dividerRatio: 0.48,
+    activePane: 'board',
+    collapsedPane: 'none',
+  };
+}
+
+export function createDefaultFloatingToolbar(): FloatingToolbarConfig {
+  return {
+    visible: false,
+    dock: 'bottom',
+    x: 24,
+    y: 96,
+    collapsed: false,
+    autoHide: false,
+  };
 }
 
 export function createDefaultPaper(): PaperConfig {
@@ -35,12 +71,35 @@ export function createDefaultPaper(): PaperConfig {
   };
 }
 
+export function createDefaultWorkspaceDefaults(): WorkspaceDefaultsConfig {
+  return {
+    pageSize: 'A4',
+    orientation: 'portrait',
+    paper: createDefaultPaper(),
+    defaultZoom: 1,
+    splitOrientation: 'horizontal',
+    splitDividerRatio: 0.48,
+  };
+}
+
+export function createDefaultTeachingDefaults(): TeachingDefaultsConfig {
+  return {
+    autoFitOnEnter: true,
+    showFloatingToolbarOnEnter: true,
+    defaultBoardPaper: 'keep',
+    defaultPointerTool: 'laser',
+  };
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
     id: 'app-settings',
     schemaVersion: SCHEMA_VERSION,
     theme: 'light',
     customAccent: '#2253C8',
+    displayName: '',
+    interfaceFontSizePx: 14,
+    toolbarStyle: 'compact',
     defaultPenColour: DAY1_PEN_COLOURS[0].value,
     defaultPenWidth: DAY1_PEN_WIDTHS[1].units,
     activeTool: 'pen',
@@ -107,6 +166,17 @@ export function createDefaultSettings(): AppSettings {
     interfaceDensity: 'comfortable',
     pageSortBy: 'custom',
     recentPageIds: [],
+    referenceTabs: [],
+    activeReferenceTabId: null,
+    referenceViewerOpen: false,
+    splitLayout: createDefaultSplitLayout(),
+    activeLessonId: null,
+    floatingToolbar: createDefaultFloatingToolbar(),
+    workspaceDefaults: createDefaultWorkspaceDefaults(),
+    teachingDefaults: createDefaultTeachingDefaults(),
+    shortcuts: createDefaultShortcuts(),
+    lastBackupAt: null,
+    backupReminderDismissedAt: null,
     activeNotebookId: null,
     activeSectionId: null,
     activePageId: null,
@@ -188,41 +258,73 @@ export function formatStorageError(err: unknown): string {
 
 export const storageRepository = {
   async loadWorkspace(): Promise<WorkspaceSnapshot> {
-    await db.open();
-    await db.meta.put({ key: 'schemaVersion', value: SCHEMA_VERSION });
+    await activeAdapter.open();
+    await activeAdapter.saveMeta('schemaVersion', SCHEMA_VERSION);
 
-    let notebooks = await db.notebooks.orderBy('order').toArray();
-    let sections = await db.sections.orderBy('order').toArray();
-    let pages = await db.pages.orderBy('order').toArray();
-    const elements = await db.elements.orderBy('layerOrder').toArray();
-    const storedSettings = await db.settings.get('app-settings');
+    let notebooks = await activeAdapter.getAllNotebooks();
+    let sections = await activeAdapter.getAllSections();
+    let pages = await activeAdapter.getAllPages();
+    const elements = await activeAdapter.getAllElements();
+    const storedSettings = await activeAdapter.getSettings();
+    const defaults = createDefaultSettings();
+    const resolvedSplitLayout: SplitLayoutConfig = {
+      ...createDefaultSplitLayout(),
+      ...(storedSettings?.splitLayout ?? {}),
+      ...(storedSettings?.splitLayout === undefined && storedSettings?.referenceViewerOpen
+        ? { viewMode: 'reference', activePane: 'reference' }
+        : {}),
+    };
     let settings: AppSettings = {
-      ...createDefaultSettings(),
+      ...defaults,
       ...(storedSettings ?? {}),
+      schemaVersion: SCHEMA_VERSION,
+      splitLayout: resolvedSplitLayout,
+      floatingToolbar: {
+        ...createDefaultFloatingToolbar(),
+        ...(storedSettings?.floatingToolbar ?? {}),
+      },
+      workspaceDefaults: {
+        ...createDefaultWorkspaceDefaults(),
+        ...(storedSettings?.workspaceDefaults ?? {}),
+        paper: {
+          ...createDefaultPaper(),
+          ...(storedSettings?.workspaceDefaults?.paper ?? {}),
+        },
+      },
+      teachingDefaults: {
+        ...createDefaultTeachingDefaults(),
+        ...(storedSettings?.teachingDefaults ?? {}),
+      },
+      shortcuts: {
+        ...createDefaultShortcuts(),
+        ...(storedSettings?.shortcuts ?? {}),
+      },
     };
 
     const activeNotebooks = notebooks.filter((n) => n.deletedAt === null);
     if (activeNotebooks.length === 0) {
       const nb = createNewNotebook('My Notebook', 0);
       const sec = createNewSection(nb.id, 'General Notes', 0);
-      const p1 = createNewPage(sec.id, 'Page 1', 0);
-      await db.transaction('rw', db.notebooks, db.sections, db.pages, db.settings, async () => {
-        await db.notebooks.put(nb);
-        await db.sections.put(sec);
-        await db.pages.put(p1);
-        settings = {
-          ...settings!,
-          activeNotebookId: nb.id,
-          activeSectionId: sec.id,
-          activePageId: p1.id,
-        };
-        await db.settings.put(settings);
+      const p1 = createNewPage(sec.id, 'Page 1', 0, settings.workspaceDefaults?.paper);
+      p1.size = settings.workspaceDefaults?.pageSize ?? 'A4';
+      p1.orientation = settings.workspaceDefaults?.orientation ?? 'portrait';
+      settings = {
+        ...settings,
+        activeNotebookId: nb.id,
+        activeSectionId: sec.id,
+        activePageId: p1.id,
+      };
+      await activeAdapter.saveSnapshot({
+        notebooks: [nb],
+        sections: [sec],
+        pages: [p1],
+        settings,
       });
       notebooks = [...notebooks, nb];
       sections = [...sections, sec];
       pages = [...pages, p1];
     } else {
-      await db.settings.put(settings);
+      await activeAdapter.saveSnapshot({ settings });
     }
 
     return {
@@ -234,58 +336,7 @@ export const storageRepository = {
     };
   },
 
-  async saveSnapshot(snapshot: {
-    notebooks?: Notebook[];
-    sections?: Section[];
-    pages?: Page[];
-    elements?: PageElement[];
-    deletedElementIds?: string[];
-    permanentlyDeletedNotebookIds?: string[];
-    permanentlyDeletedSectionIds?: string[];
-    permanentlyDeletedPageIds?: string[];
-    settings?: AppSettings;
-  }): Promise<void> {
-    await db.transaction(
-      'rw',
-      [db.notebooks, db.sections, db.pages, db.elements, db.settings],
-      async () => {
-        if (snapshot.notebooks && snapshot.notebooks.length > 0) {
-          await db.notebooks.bulkPut(snapshot.notebooks);
-        }
-        if (snapshot.sections && snapshot.sections.length > 0) {
-          await db.sections.bulkPut(snapshot.sections);
-        }
-        if (snapshot.pages && snapshot.pages.length > 0) {
-          await db.pages.bulkPut(snapshot.pages);
-        }
-        if (snapshot.elements && snapshot.elements.length > 0) {
-          await db.elements.bulkPut(snapshot.elements);
-        }
-        if (snapshot.deletedElementIds && snapshot.deletedElementIds.length > 0) {
-          await db.elements.bulkDelete(snapshot.deletedElementIds);
-        }
-        if (
-          snapshot.permanentlyDeletedPageIds &&
-          snapshot.permanentlyDeletedPageIds.length > 0
-        ) {
-          await db.pages.bulkDelete(snapshot.permanentlyDeletedPageIds);
-        }
-        if (
-          snapshot.permanentlyDeletedSectionIds &&
-          snapshot.permanentlyDeletedSectionIds.length > 0
-        ) {
-          await db.sections.bulkDelete(snapshot.permanentlyDeletedSectionIds);
-        }
-        if (
-          snapshot.permanentlyDeletedNotebookIds &&
-          snapshot.permanentlyDeletedNotebookIds.length > 0
-        ) {
-          await db.notebooks.bulkDelete(snapshot.permanentlyDeletedNotebookIds);
-        }
-        if (snapshot.settings) {
-          await db.settings.put(snapshot.settings);
-        }
-      },
-    );
+  async saveSnapshot(snapshot: SnapshotPatch): Promise<void> {
+    await activeAdapter.saveSnapshot(snapshot);
   },
 };
