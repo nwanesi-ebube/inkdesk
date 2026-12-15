@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Crop, Download, Eye, GripHorizontal, ImageOff, Trash2 } from 'lucide-react';
 import type { ActiveCanvasTool, ImageElement, Point2D } from '../../types/inkdesk';
 import { triggerBlobDownload, useAssetResource } from '../storage/assetManager';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface ImageItemProps {
   element: ImageElement;
@@ -56,6 +57,7 @@ export const ImageItem: React.FC<ImageItemProps> = ({
     e: React.PointerEvent,
     kind: 'move' | 'resize-r' | 'resize-b' | 'resize-se',
   ) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -146,6 +148,7 @@ export const ImageItem: React.FC<ImageItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);

@@ -14,6 +14,7 @@ import {
   GripHorizontal,
   Highlighter,
   Lasso,
+  MoreHorizontal,
   Maximize2,
   Minimize2,
   MousePointer2,
@@ -48,6 +49,14 @@ import type {
   ToolbarStyle,
 } from '../../types/inkdesk';
 import type { PdfUndoBridge } from '../pdf/PdfDocumentViewer';
+import {
+  KEYBOARD_CONTEXT_MENU_EVENT,
+  isNativeEditableContextTarget,
+  isSecondaryOrBarrelPointerDown,
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuInputSource,
+} from '../contextMenu';
 
 interface FloatingToolbarProps {
   config: FloatingToolbarConfig;
@@ -89,7 +98,7 @@ interface FloatingToolbarProps {
   onRequestClearPage: () => void;
 }
 
-type OpenPopover = 'colour' | 'width' | 'shapes' | 'zoom' | 'dock' | null;
+type OpenPopover = 'colour' | 'width' | 'shapes' | 'zoom' | 'dock' | 'more' | null;
 
 const PDF_SHAPE_CHOICES: { id: 'rectangle' | 'ellipse' | 'line' | 'arrow'; label: string }[] = [
   { id: 'rectangle', label: 'Rectangle' },
@@ -159,17 +168,34 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     originX: number;
     originY: number;
   } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
 
+  const { openMenu, registerArea } = useContextMenu();
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [idleHidden, setIdleHidden] = useState(false);
   const [viewportTick, setViewportTick] = useState(0);
+  const [isPhoneViewport, setIsPhoneViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
 
   const controlsPdf = Boolean(isReferenceActive && pdfBridge);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+  };
+
+  useEffect(() => () => clearLongPress(), []);
 
   // Stay on screen on window resize or screen rotation
   useEffect(() => {
     const syncBounds = () => {
       setViewportTick((t) => t + 1);
+      setIsPhoneViewport(window.innerWidth < 640);
       if (config.dock === 'float' && rootRef.current) {
         const rect = rootRef.current.getBoundingClientRect();
         const clamped = clampCoords(config.x, config.y, rect.width || 320, rect.height || 56);
@@ -241,6 +267,103 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     const rectH = rootRef.current?.offsetHeight ?? 52;
     return clampCoords(config.x, config.y, rectW, rectH);
   }, [config.collapsed, config.x, config.y, viewportTick]);
+
+  const buildToolbarMenuRequest = (
+    x: number,
+    y: number,
+    source: ContextMenuInputSource = 'mouse',
+  ) => {
+    const dockOptions: { id: FloatingToolbarDock; label: string; icon: React.ReactNode }[] = [
+      { id: 'left', label: 'Dock left', icon: <ArrowLeftToLine className="h-3.5 w-3.5" /> },
+      { id: 'right', label: 'Dock right', icon: <ArrowRightToLine className="h-3.5 w-3.5" /> },
+      { id: 'top', label: 'Dock top', icon: <ArrowUpToLine className="h-3.5 w-3.5" /> },
+      { id: 'bottom', label: 'Dock bottom', icon: <ArrowDownToLine className="h-3.5 w-3.5" /> },
+      { id: 'float', label: 'Float freely', icon: <Move className="h-3.5 w-3.5" /> },
+    ];
+
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'submenu',
+        id: 'ft-dock-sub',
+        label: 'Dock position',
+        icon: <Move className="h-3.5 w-3.5" />,
+        items: dockOptions.map((opt) => ({
+          type: 'action' as const,
+          id: `ft-dock-${opt.id}`,
+          label: opt.label,
+          icon: opt.icon,
+          role: 'menuitemradio' as const,
+          checked: config.dock === opt.id,
+          onSelect: () => {
+            setOpenPopover(null);
+            onConfigChange({ dock: opt.id });
+          },
+        })),
+      },
+      {
+        type: 'action',
+        id: 'ft-collapse',
+        label: config.collapsed ? 'Expand toolbar' : 'Collapse to one button',
+        icon: config.collapsed ? <Maximize2 className="h-3.5 w-3.5" /> : <Minimize2 className="h-3.5 w-3.5" />,
+        onSelect: () => {
+          setOpenPopover(null);
+          onConfigChange({ collapsed: !config.collapsed });
+        },
+      },
+      {
+        type: 'action',
+        id: 'ft-autohide',
+        label: 'Auto-hide when idle',
+        icon: config.autoHide ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />,
+        role: 'menuitemcheckbox',
+        checked: config.autoHide,
+        keepOpen: true,
+        onSelect: () => onConfigChange({ autoHide: !config.autoHide }),
+      },
+      { type: 'separator', id: 'ft-sep' },
+      {
+        type: 'action',
+        id: 'ft-hide',
+        label: 'Hide toolbar',
+        icon: <X className="h-3.5 w-3.5" />,
+        shortcut: 'F',
+        onSelect: () => {
+          setOpenPopover(null);
+          onConfigChange({ visible: false });
+        },
+      },
+    ];
+
+    return {
+      areaId: 'floating-toolbar',
+      areaTitle: 'Floating toolbar',
+      subtitle: controlsPdf ? 'Controlling Reference panel' : 'Controlling Writing panel',
+      x,
+      y,
+      source,
+      items,
+    };
+  };
+
+  useEffect(() => {
+    return registerArea('floating-toolbar', (x, y, source) =>
+      buildToolbarMenuRequest(x, y, source),
+    );
+  });
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onKbMenu = (ev: Event) => {
+      const ce = ev as CustomEvent<{ handled: boolean }>;
+      ce.detail.handled = true;
+      ev.preventDefault();
+      const r = el.getBoundingClientRect();
+      openMenu(buildToolbarMenuRequest(r.left + 16, r.top + 16, 'keyboard'));
+    };
+    el.addEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKbMenu);
+    return () => el.removeEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKbMenu);
+  });
 
   if (!config.visible) return null;
 
@@ -329,6 +452,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     : boardPageIndex >= 0 && boardPageIndex < boardPageCount - 1;
 
   const handleDragPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const rect = rootRef.current?.getBoundingClientRect();
@@ -368,9 +492,40 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     }
   };
 
-  const labelled = toolbarStyle === 'labelled';
+  const handleContainerContextMenu = (e: React.MouseEvent) => {
+    if (isNativeEditableContextTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOpenPopover(null);
+    openMenu(buildToolbarMenuRequest(e.clientX, e.clientY, 'mouse'));
+  };
+
+  const handleContainerTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) {
+      clearLongPress();
+      return;
+    }
+    const touch = e.touches[0];
+    clearLongPress();
+    touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      touchOriginRef.current = null;
+      setOpenPopover(null);
+      openMenu(buildToolbarMenuRequest(touch.clientX, touch.clientY, 'touch'));
+    }, 500);
+  };
+
+  const handleContainerTouchMove = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    const orig = touchOriginRef.current;
+    if (orig && touch && Math.hypot(touch.clientX - orig.x, touch.clientY - orig.y) > 8) {
+      clearLongPress();
+    }
+  };
+
+  const labelled = toolbarStyle === 'labelled' && !isPhoneViewport;
   const toolBtnClass = (active: boolean) =>
-    `relative flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-35 ${
+    `ink-touch-btn relative flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-35 ${
       labelled ? 'px-2 text-[11px] font-medium' : 'w-8'
     } ${
       active
@@ -383,6 +538,12 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     return (
       <div
         ref={rootRef}
+        data-context-area="floating-toolbar"
+        onContextMenu={handleContainerContextMenu}
+        onTouchStart={handleContainerTouchStart}
+        onTouchMove={handleContainerTouchMove}
+        onTouchEnd={clearLongPress}
+        onTouchCancel={clearLongPress}
         style={containerPositionStyle}
         className="fixed z-40 flex items-center gap-1 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 p-1 shadow-xl backdrop-blur-sm"
       >
@@ -392,7 +553,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           onPointerMove={handleDragPointerMove}
           onPointerUp={handleDragPointerUp}
           onPointerCancel={handleDragPointerUp}
-          title="Drag floating toolbar"
+          title="Drag floating toolbar (right-click for options)"
           aria-label="Drag floating toolbar"
           style={{ touchAction: 'none' }}
           className="flex h-8 w-6 cursor-grab items-center justify-center rounded-full text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] active:cursor-grabbing"
@@ -413,8 +574,9 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     );
   }
 
-  const popoverPlacement =
-    config.dock === 'left'
+  const popoverPlacement = isPhoneViewport
+    ? 'bottom-full left-1/2 -translate-x-1/2 mb-2'
+    : config.dock === 'left'
       ? 'left-full top-2 ml-2'
       : config.dock === 'right'
         ? 'right-full top-2 mr-2'
@@ -427,6 +589,12 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   return (
     <aside
       ref={rootRef}
+      data-context-area="floating-toolbar"
+      onContextMenu={handleContainerContextMenu}
+      onTouchStart={handleContainerTouchStart}
+      onTouchMove={handleContainerTouchMove}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
       aria-label={`Floating toolbar (${controlsPdf ? 'controlling Reference PDF' : 'controlling Writing board'})`}
       style={containerPositionStyle}
       className="fixed z-40 flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] flex-col rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 text-[var(--ink-text)] shadow-2xl backdrop-blur-md"
@@ -536,129 +704,133 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           {labelled && <span>Erase</span>}
         </button>
 
-        {/* Lasso */}
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={() => {
-            if (controlsPdf) pdfBridge?.setTool('lasso');
-            else onSelectBoardTool('select', 'lasso');
-          }}
-          title="Lasso select"
-          aria-label="Lasso select"
-          aria-pressed={isLassoActive}
-          className={toolBtnClass(isLassoActive)}
-        >
-          <Lasso className="h-4 w-4" />
-          {labelled && <span>Lasso</span>}
-        </button>
+        {!isPhoneViewport && (
+          <>
+            {/* Lasso */}
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                if (controlsPdf) pdfBridge?.setTool('lasso');
+                else onSelectBoardTool('select', 'lasso');
+              }}
+              title="Lasso select"
+              aria-label="Lasso select"
+              aria-pressed={isLassoActive}
+              className={toolBtnClass(isLassoActive)}
+            >
+              <Lasso className="h-4 w-4" />
+              {labelled && <span>Lasso</span>}
+            </button>
 
-        {/* Select */}
-        <button
-          type="button"
-          onClick={() => {
-            if (controlsPdf) pdfBridge?.setTool('select-text');
-            else onSelectBoardTool('select', 'rect');
-          }}
-          title={controlsPdf ? 'Select PDF text' : 'Select objects'}
-          aria-label={controlsPdf ? 'Select PDF text' : 'Select objects'}
-          aria-pressed={isSelectActive}
-          className={toolBtnClass(isSelectActive)}
-        >
-          <MousePointer2 className="h-4 w-4" />
-          {labelled && <span>Select</span>}
-        </button>
+            {/* Select */}
+            <button
+              type="button"
+              onClick={() => {
+                if (controlsPdf) pdfBridge?.setTool('select-text');
+                else onSelectBoardTool('select', 'rect');
+              }}
+              title={controlsPdf ? 'Select PDF text' : 'Select objects'}
+              aria-label={controlsPdf ? 'Select PDF text' : 'Select objects'}
+              aria-pressed={isSelectActive}
+              className={toolBtnClass(isSelectActive)}
+            >
+              <MousePointer2 className="h-4 w-4" />
+              {labelled && <span>Select</span>}
+            </button>
 
-        <span
-          aria-hidden="true"
-          className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
-        />
+            <span
+              aria-hidden="true"
+              className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
+            />
 
-        {/* Shapes */}
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={() => setOpenPopover((p) => (p === 'shapes' ? null : 'shapes'))}
-          title="Shapes"
-          aria-label="Shapes"
-          aria-expanded={openPopover === 'shapes'}
-          aria-pressed={isShapeActive || openPopover === 'shapes'}
-          className={toolBtnClass(isShapeActive || openPopover === 'shapes')}
-        >
-          <Shapes className="h-4 w-4" />
-          {labelled && <span>Shapes</span>}
-        </button>
+            {/* Shapes */}
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => setOpenPopover((p) => (p === 'shapes' ? null : 'shapes'))}
+              title="Shapes"
+              aria-label="Shapes"
+              aria-expanded={openPopover === 'shapes'}
+              aria-pressed={isShapeActive || openPopover === 'shapes'}
+              className={toolBtnClass(isShapeActive || openPopover === 'shapes')}
+            >
+              <Shapes className="h-4 w-4" />
+              {labelled && <span>Shapes</span>}
+            </button>
 
-        {/* Ruler */}
-        <button
-          type="button"
-          onClick={onToggleRuler}
-          title={rulerVisible ? 'Hide ruler (board)' : 'Show ruler (board)'}
-          aria-label="Toggle ruler"
-          aria-pressed={rulerVisible}
-          className={toolBtnClass(rulerVisible)}
-        >
-          <Ruler className="h-4 w-4" />
-          {labelled && <span>Ruler</span>}
-        </button>
+            {/* Ruler */}
+            <button
+              type="button"
+              onClick={onToggleRuler}
+              title={rulerVisible ? 'Hide ruler (board)' : 'Show ruler (board)'}
+              aria-label="Toggle ruler"
+              aria-pressed={rulerVisible}
+              className={toolBtnClass(rulerVisible)}
+            >
+              <Ruler className="h-4 w-4" />
+              {labelled && <span>Ruler</span>}
+            </button>
 
-        {/* Protractor */}
-        <button
-          type="button"
-          onClick={onToggleProtractor}
-          title={protractorVisible ? 'Hide protractor (board)' : 'Show protractor (board)'}
-          aria-label="Toggle protractor"
-          aria-pressed={protractorVisible}
-          className={toolBtnClass(protractorVisible)}
-        >
-          <Compass className="h-4 w-4" />
-          {labelled && <span>Protractor</span>}
-        </button>
+            {/* Protractor */}
+            <button
+              type="button"
+              onClick={onToggleProtractor}
+              title={protractorVisible ? 'Hide protractor (board)' : 'Show protractor (board)'}
+              aria-label="Toggle protractor"
+              aria-pressed={protractorVisible}
+              className={toolBtnClass(protractorVisible)}
+            >
+              <Compass className="h-4 w-4" />
+              {labelled && <span>Protractor</span>}
+            </button>
 
-        {/* Text */}
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={() => onSelectBoardTool('text')}
-          title="Text box"
-          aria-label="Text box"
-          aria-pressed={!controlsPdf && activeTool === 'text'}
-          className={toolBtnClass(!controlsPdf && activeTool === 'text')}
-        >
-          <Type className="h-4 w-4" />
-          {labelled && <span>Text</span>}
-        </button>
+            {/* Text */}
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => onSelectBoardTool('text')}
+              title="Text box"
+              aria-label="Text box"
+              aria-pressed={!controlsPdf && activeTool === 'text'}
+              className={toolBtnClass(!controlsPdf && activeTool === 'text')}
+            >
+              <Type className="h-4 w-4" />
+              {labelled && <span>Text</span>}
+            </button>
 
-        {/* Equation */}
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={onOpenEquation}
-          title="Insert equation"
-          aria-label="Insert equation"
-          className={toolBtnClass(false)}
-        >
-          <Sigma className="h-4 w-4" />
-          {labelled && <span>Math</span>}
-        </button>
+            {/* Equation */}
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={onOpenEquation}
+              title="Insert equation"
+              aria-label="Insert equation"
+              className={toolBtnClass(false)}
+            >
+              <Sigma className="h-4 w-4" />
+              {labelled && <span>Math</span>}
+            </button>
 
-        {/* Laser */}
-        <button
-          type="button"
-          onClick={() => onSelectBoardTool('laser')}
-          title="Laser pointer (fading trail, never saved)"
-          aria-label="Laser pointer"
-          aria-pressed={!controlsPdf && activeTool === 'laser'}
-          className={toolBtnClass(!controlsPdf && activeTool === 'laser')}
-        >
-          <Radio className="h-4 w-4 text-red-500" />
-          {labelled && <span>Laser</span>}
-        </button>
+            {/* Laser */}
+            <button
+              type="button"
+              onClick={() => onSelectBoardTool('laser')}
+              title="Laser pointer (fading trail, never saved)"
+              aria-label="Laser pointer"
+              aria-pressed={!controlsPdf && activeTool === 'laser'}
+              className={toolBtnClass(!controlsPdf && activeTool === 'laser')}
+            >
+              <Radio className="h-4 w-4 text-red-500" />
+              {labelled && <span>Laser</span>}
+            </button>
 
-        <span
-          aria-hidden="true"
-          className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
-        />
+            <span
+              aria-hidden="true"
+              className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
+            />
+          </>
+        )}
 
         {/* Undo & Redo */}
         <button
@@ -688,82 +860,99 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           <Redo2 className="h-4 w-4" />
         </button>
 
-        {/* Zoom */}
-        <button
-          type="button"
-          onClick={() => setOpenPopover((p) => (p === 'zoom' ? null : 'zoom'))}
-          title={`Zoom (${Math.round(currentZoom * 100)}%)`}
-          aria-label="Zoom controls"
-          aria-expanded={openPopover === 'zoom'}
-          className="flex h-8 shrink-0 items-center justify-center rounded-lg border border-transparent px-1.5 text-[11px] font-semibold tabular-nums hover:border-[var(--ink-border)] hover:bg-[var(--ink-surface-muted)]"
-        >
-          {Math.round(currentZoom * 100)}%
-        </button>
+        {!isPhoneViewport && (
+          <>
+            {/* Zoom */}
+            <button
+              type="button"
+              onClick={() => setOpenPopover((p) => (p === 'zoom' ? null : 'zoom'))}
+              title={`Zoom (${Math.round(currentZoom * 100)}%)`}
+              aria-label="Zoom controls"
+              aria-expanded={openPopover === 'zoom'}
+              className="ink-touch-btn flex h-8 shrink-0 items-center justify-center rounded-lg border border-transparent px-1.5 text-[11px] font-semibold tabular-nums hover:border-[var(--ink-border)] hover:bg-[var(--ink-surface-muted)]"
+            >
+              {Math.round(currentZoom * 100)}%
+            </button>
 
-        {/* Previous / Next / Add / Clear page */}
-        <button
-          type="button"
-          disabled={!canGoPrevPage}
-          onClick={() => {
-            if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage - 1);
-            else onPrevBoardPage();
-          }}
-          title={controlsPdf ? 'Previous PDF page' : 'Previous page (PageUp)'}
-          aria-label="Previous page"
-          className={toolBtnClass(false)}
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          disabled={!canGoNextPage}
-          onClick={() => {
-            if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage + 1);
-            else onNextBoardPage();
-          }}
-          title={controlsPdf ? 'Next PDF page' : 'Next page (PageDown)'}
-          aria-label="Next page"
-          className={toolBtnClass(false)}
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={onAddBoardPage}
-          title="Add board page"
-          aria-label="Add board page"
-          className={toolBtnClass(false)}
-        >
-          <FilePlus2 className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          disabled={isReadOnly}
-          onClick={onRequestClearPage}
-          title="Clear page (asks confirmation)"
-          aria-label="Clear page"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--ink-danger)] hover:border-[var(--ink-danger)]/40 hover:bg-red-500/10 disabled:opacity-35"
-        >
-          <Trash2 className="h-4 w-4" />
-        </button>
+            {/* Previous / Next / Add / Clear page */}
+            <button
+              type="button"
+              disabled={!canGoPrevPage}
+              onClick={() => {
+                if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage - 1);
+                else onPrevBoardPage();
+              }}
+              title={controlsPdf ? 'Previous PDF page' : 'Previous page (PageUp)'}
+              aria-label="Previous page"
+              className={toolBtnClass(false)}
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!canGoNextPage}
+              onClick={() => {
+                if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage + 1);
+                else onNextBoardPage();
+              }}
+              title={controlsPdf ? 'Next PDF page' : 'Next page (PageDown)'}
+              aria-label="Next page"
+              className={toolBtnClass(false)}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={onAddBoardPage}
+              title="Add board page"
+              aria-label="Add board page"
+              className={toolBtnClass(false)}
+            >
+              <FilePlus2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={onRequestClearPage}
+              title="Clear page (asks confirmation)"
+              aria-label="Clear page"
+              className="ink-touch-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--ink-danger)] hover:border-[var(--ink-danger)]/40 hover:bg-red-500/10 disabled:opacity-35"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
 
-        <span
-          aria-hidden="true"
-          className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
-        />
+            <span
+              aria-hidden="true"
+              className={isVertical ? 'my-0.5 h-px w-6 bg-[var(--ink-border)]' : 'mx-0.5 h-5 w-px bg-[var(--ink-border)]'}
+            />
 
-        {/* Dock / Auto-hide settings */}
-        <button
-          type="button"
-          onClick={() => setOpenPopover((p) => (p === 'dock' ? null : 'dock'))}
-          title="Dock position & auto-hide"
-          aria-label="Dock position and auto-hide"
-          aria-expanded={openPopover === 'dock'}
-          className={toolBtnClass(openPopover === 'dock')}
-        >
-          <Move className="h-4 w-4" />
-        </button>
+            {/* Dock / Auto-hide settings */}
+            <button
+              type="button"
+              onClick={() => setOpenPopover((p) => (p === 'dock' ? null : 'dock'))}
+              title="Dock position & auto-hide"
+              aria-label="Dock position and auto-hide"
+              aria-expanded={openPopover === 'dock'}
+              className={toolBtnClass(openPopover === 'dock')}
+            >
+              <Move className="h-4 w-4" />
+            </button>
+          </>
+        )}
+
+        {isPhoneViewport && (
+          <button
+            type="button"
+            onClick={() => setOpenPopover((p) => (p === 'more' ? null : 'more'))}
+            title="More toolbar tools"
+            aria-label="More toolbar tools"
+            aria-expanded={openPopover === 'more'}
+            className={toolBtnClass(openPopover === 'more')}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+        )}
 
         {/* Collapse to one button */}
         <button
@@ -793,6 +982,181 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           <X className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Phone compact overflow menu */}
+      {isPhoneViewport && openPopover === 'more' && (
+        <div
+          className={`absolute ${popoverPlacement} z-50 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-2.5 text-xs shadow-2xl`}
+        >
+          <div className="mb-2 flex items-center justify-between font-semibold text-[var(--ink-text-muted)]">
+            <span>More tools</span>
+            <button
+              type="button"
+              onClick={() => setOpenPopover(null)}
+              aria-label="Close more tools"
+              className="ink-touch-btn flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--ink-surface-muted)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                if (controlsPdf) pdfBridge?.setTool('lasso');
+                else onSelectBoardTool('select', 'lasso');
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Lasso className="h-3.5 w-3.5" />
+              <span>Lasso</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (controlsPdf) pdfBridge?.setTool('select-text');
+                else onSelectBoardTool('select', 'rect');
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <MousePointer2 className="h-3.5 w-3.5" />
+              <span>Select</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => setOpenPopover('shapes')}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Shapes className="h-3.5 w-3.5" />
+              <span>Shapes</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                onSelectBoardTool('text');
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Type className="h-3.5 w-3.5" />
+              <span>Text</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                onOpenEquation();
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Sigma className="h-3.5 w-3.5" />
+              <span>Math</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleRuler();
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Ruler className="h-3.5 w-3.5" />
+              <span>Ruler</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleProtractor();
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>Angle</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectBoardTool('laser');
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1.5 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Radio className="h-3.5 w-3.5 text-red-500" />
+              <span>Laser</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenPopover('zoom')}
+              className="ink-touch-row flex items-center justify-center rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-semibold tabular-nums"
+            >
+              {Math.round(currentZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              disabled={!canGoPrevPage}
+              onClick={() => {
+                if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage - 1);
+                else onPrevBoardPage();
+              }}
+              className="ink-touch-row flex items-center gap-1 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>Prev</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canGoNextPage}
+              onClick={() => {
+                if (controlsPdf && pdfBridge) pdfBridge.jumpToPage(pdfBridge.currentPage + 1);
+                else onNextBoardPage();
+              }}
+              className="ink-touch-row flex items-center gap-1 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium disabled:opacity-40"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+              <span>Next</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                onAddBoardPage();
+                setOpenPopover(null);
+              }}
+              className="ink-touch-row flex items-center gap-1 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium disabled:opacity-40"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              <span>Add</span>
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={() => {
+                setOpenPopover(null);
+                onRequestClearPage();
+              }}
+              className="ink-touch-row col-span-2 flex items-center justify-center gap-1.5 rounded-lg border border-[var(--ink-danger)]/40 px-2 py-1.5 font-medium text-[var(--ink-danger)] disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Clear page…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenPopover('dock')}
+              className="ink-touch-row flex items-center justify-center gap-1 rounded-lg border border-[var(--ink-border)] px-2 py-1.5 font-medium"
+            >
+              <Move className="h-3.5 w-3.5" />
+              <span>Dock</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Contextual Popovers */}
       {openPopover === 'colour' && (

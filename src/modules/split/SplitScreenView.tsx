@@ -15,6 +15,13 @@ import {
   Rows2,
 } from 'lucide-react';
 import type { ActiveSplitPane, SplitLayoutConfig } from '../../types/inkdesk';
+import {
+  isSecondaryOrBarrelPointerDown,
+  KEYBOARD_CONTEXT_MENU_EVENT,
+  useContextMenu,
+  type ContextMenuInputSource,
+  type KeyboardContextMenuDetail,
+} from '../contextMenu';
 
 interface SplitScreenViewProps {
   layout: SplitLayoutConfig;
@@ -35,9 +42,119 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
   onLayoutChange,
   onResetLayout,
 }) => {
+  const { openMenu, registerArea } = useContextMenu();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dividerRef = useRef<HTMLDivElement | null>(null);
+  const dividerLongPressRef = useRef<number | null>(null);
+  const dividerTouchOriginRef = useRef<{ x: number; y: number } | null>(null);
   const draggingRef = useRef<boolean>(false);
   const [isDragging, setIsDragging] = useState(false);
+
+  const openSplitMenu = React.useCallback(
+    (x: number, y: number, source: ContextMenuInputSource) => {
+      openMenu({
+        areaId: 'split-layout',
+        areaTitle: 'Split layout',
+        x,
+        y,
+        source,
+        items: [
+          {
+            type: 'action',
+            id: 'split-horiz',
+            label: 'Side by side',
+            icon: <Columns2 className="h-3.5 w-3.5" />,
+            role: 'menuitemradio',
+            checked: layout.orientation === 'horizontal',
+            onSelect: () => onLayoutChange({ orientation: 'horizontal', collapsedPane: 'none' }),
+          },
+          {
+            type: 'action',
+            id: 'split-vert',
+            label: 'Top & bottom',
+            icon: <Rows2 className="h-3.5 w-3.5" />,
+            role: 'menuitemradio',
+            checked: layout.orientation === 'vertical',
+            onSelect: () => onLayoutChange({ orientation: 'vertical', collapsedPane: 'none' }),
+          },
+          {
+            type: 'action',
+            id: 'split-swap',
+            label: 'Swap panels',
+            icon:
+              layout.orientation === 'horizontal' ? (
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+              ) : (
+                <ArrowUpDown className="h-3.5 w-3.5" />
+              ),
+            onSelect: () => onLayoutChange({ swapped: !layout.swapped }),
+          },
+          { type: 'separator', id: 'split-sep-1' },
+          {
+            type: 'action',
+            id: 'split-ratio-50',
+            label: '50 / 50 split',
+            onSelect: () => onLayoutChange({ dividerRatio: 0.5 }),
+          },
+          {
+            type: 'action',
+            id: 'split-hide-ref',
+            label: layout.collapsedPane === 'reference' ? 'Show Reference panel' : 'Hide Reference panel',
+            icon: <PanelLeftClose className="h-3.5 w-3.5" />,
+            onSelect: () =>
+              onLayoutChange(
+                layout.collapsedPane === 'reference'
+                  ? { collapsedPane: 'none' }
+                  : { collapsedPane: 'reference', activePane: 'board' },
+              ),
+          },
+          {
+            type: 'action',
+            id: 'split-hide-board',
+            label: layout.collapsedPane === 'board' ? 'Show Board panel' : 'Hide Board panel',
+            icon: <PanelRightClose className="h-3.5 w-3.5" />,
+            onSelect: () =>
+              onLayoutChange(
+                layout.collapsedPane === 'board'
+                  ? { collapsedPane: 'none' }
+                  : { collapsedPane: 'board', activePane: 'reference' },
+              ),
+          },
+          { type: 'separator', id: 'split-sep-2' },
+          {
+            type: 'action',
+            id: 'split-reset',
+            label: 'Restore default layout',
+            icon: <RotateCcw className="h-3.5 w-3.5" />,
+            onSelect: onResetLayout,
+          },
+        ],
+      });
+    },
+    [layout.collapsedPane, layout.orientation, layout.swapped, onLayoutChange, onResetLayout, openMenu],
+  );
+
+  useEffect(() => {
+    return registerArea('split-layout', (x, y, source) => {
+      openSplitMenu(x, y, source);
+      return null;
+    });
+  }, [openSplitMenu, registerArea]);
+
+  useEffect(() => {
+    const el = dividerRef.current;
+    if (!el) return;
+    const onKb = (ev: Event) => {
+      const custom = ev as CustomEvent<KeyboardContextMenuDetail>;
+      if (custom.detail?.handled) return;
+      if (custom.detail) custom.detail.handled = true;
+      ev.preventDefault();
+      const r = el.getBoundingClientRect();
+      openSplitMenu(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), 'keyboard');
+    };
+    el.addEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKb);
+    return () => el.removeEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKb);
+  }, [openSplitMenu]);
 
   // Track responsive < 900px breakpoint per Day 8 spec
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
@@ -101,7 +218,16 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
     }
   };
 
+  const clearDividerLongPress = () => {
+    if (dividerLongPressRef.current !== null) {
+      window.clearTimeout(dividerLongPressRef.current);
+      dividerLongPressRef.current = null;
+    }
+    dividerTouchOriginRef.current = null;
+  };
+
   const handleDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     e.preventDefault();
     e.stopPropagation();
     draggingRef.current = true;
@@ -191,7 +317,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
                       collapsedPane: 'none',
                     })
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
+                  className={`ink-touch-row inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
                     singleVisiblePane === 'reference'
                       ? 'bg-[var(--ink-accent)] text-white shadow-xs'
                       : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
@@ -211,7 +337,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
                       collapsedPane: 'none',
                     })
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
+                  className={`ink-touch-row inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold whitespace-nowrap transition-colors ${
                     singleVisiblePane === 'board'
                       ? 'bg-[var(--ink-accent)] text-white shadow-xs'
                       : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
@@ -221,7 +347,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
                   <span>Board</span>
                 </button>
               </div>
-              <span className="truncate text-[11px] text-[var(--ink-text-muted)]">
+              <span className="hidden sm:inline truncate text-[11px] text-[var(--ink-text-muted)]">
                 Single panel (&lt;900 px)
               </span>
             </div>
@@ -396,6 +522,11 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
         >
           {showDesktopSplit && (
             <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openSplitMenu(e.clientX, e.clientY, 'mouse');
+              }}
               className={`flex h-6 shrink-0 items-center justify-between border-b px-2.5 text-[11px] ${
                 layout.activePane === 'reference'
                   ? 'border-[var(--ink-accent)]/30 bg-[var(--ink-accent)]/10 font-semibold text-[var(--ink-accent)]'
@@ -426,6 +557,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
         {/* Draggable Divider (Desktop Split Only) */}
         {showDesktopSplit && (
           <div
+            ref={dividerRef}
             role="separator"
             aria-orientation={layout.orientation === 'horizontal' ? 'vertical' : 'horizontal'}
             aria-label="Resize split panels"
@@ -434,9 +566,37 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
             aria-valuenow={firstPct}
             tabIndex={0}
             onPointerDown={handleDividerPointerDown}
-            onPointerMove={handleDividerPointerMove}
-            onPointerUp={handleDividerPointerUp}
-            onPointerCancel={handleDividerPointerUp}
+            onPointerMove={(e) => {
+              if (dividerTouchOriginRef.current && Math.hypot(e.clientX - dividerTouchOriginRef.current.x, e.clientY - dividerTouchOriginRef.current.y) > 8) {
+                clearDividerLongPress();
+              }
+              handleDividerPointerMove(e);
+            }}
+            onPointerUp={(e) => {
+              clearDividerLongPress();
+              handleDividerPointerUp(e);
+            }}
+            onPointerCancel={(e) => {
+              clearDividerLongPress();
+              handleDividerPointerUp(e);
+            }}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (!t) return;
+              clearDividerLongPress();
+              dividerTouchOriginRef.current = { x: t.clientX, y: t.clientY };
+              dividerLongPressRef.current = window.setTimeout(() => {
+                draggingRef.current = false;
+                setIsDragging(false);
+                openSplitMenu(t.clientX, t.clientY, 'touch');
+                clearDividerLongPress();
+              }, 500);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openSplitMenu(e.clientX, e.clientY, 'mouse');
+            }}
             onDoubleClick={() => onLayoutChange({ dividerRatio: 0.5 })}
             onKeyDown={(e) => {
               const step = 0.04;
@@ -455,7 +615,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
               }
             }}
             style={{ order: 2, touchAction: 'none' }}
-            title="Drag to resize · Double-click to reset to 50/50"
+            title="Drag to resize · Right-click for layout menu · Double-click for 50/50"
             className={`group flex shrink-0 items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] ${
               layout.orientation === 'horizontal'
                 ? 'w-2 cursor-col-resize'
@@ -508,6 +668,11 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
         >
           {showDesktopSplit && (
             <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openSplitMenu(e.clientX, e.clientY, 'mouse');
+              }}
               className={`flex h-6 shrink-0 items-center justify-between border-b px-2.5 text-[11px] ${
                 layout.activePane === 'board'
                   ? 'border-[var(--ink-accent)]/30 bg-[var(--ink-accent)]/10 font-semibold text-[var(--ink-accent)]'

@@ -68,6 +68,25 @@ import { PrintoutItem } from '../insert/PrintoutItem';
 import { EquationItem } from '../text/EquationItem';
 import { type ActiveTextBoxHandle, TextBoxItem } from '../text/TextBoxItem';
 import { InstrumentsOverlay, snapPointToRuler } from './InstrumentsOverlay';
+import {
+  KEYBOARD_CONTEXT_MENU_EVENT,
+  isNativeEditableContextTarget,
+  isSecondaryOrBarrelPointerDown,
+  useContextMenu,
+  type ContextMenuInputSource,
+  type ContextMenuRequest,
+} from '../contextMenu';
+
+export interface PageCanvasContextRequest {
+  clientX: number;
+  clientY: number;
+  pagePoint: Point2D;
+  source: ContextMenuInputSource;
+  target:
+    | { kind: 'empty' }
+    | { kind: 'selection'; elements: PageElement[] }
+    | { kind: 'instrument'; instrument: 'ruler' | 'protractor' | 'compass' };
+}
 
 export interface PageCanvasFitMetrics {
   fitPageZoom: number;
@@ -121,6 +140,7 @@ interface PageCanvasProps {
   onViewportChange: (pageId: string, viewport: Partial<PageViewportState>) => void;
   onFitMetricsChange?: (metrics: PageCanvasFitMetrics) => void;
   fitContentSignal?: number;
+  autoFitInitial?: boolean;
   editingTextId: string | null;
   findQuery?: string;
   jumpToYSignal?: { y: number; key: number } | null;
@@ -144,6 +164,7 @@ interface PageCanvasProps {
   onInsertPdfAsPrintouts: (el: AttachmentElement) => void;
   onDropFiles: (files: FileList | File[], atPt?: Point2D) => void;
   onPenActivityChange?: (penDown: boolean) => void;
+  onResolveContextMenu?: (request: PageCanvasContextRequest) => ContextMenuRequest | null;
 }
 
 interface VisibleRect {
@@ -205,6 +226,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onViewportChange,
   onFitMetricsChange,
   fitContentSignal = 0,
+  autoFitInitial = false,
   editingTextId,
   findQuery,
   jumpToYSignal,
@@ -223,7 +245,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onInsertPdfAsPrintouts,
   onDropFiles,
   onPenActivityChange,
+  onResolveContextMenu,
 }) => {
+  const { openMenu, registerArea } = useContextMenu();
   const [fileDragOver, setFileDragOver] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -326,13 +350,20 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     scrollTop: number;
   } | null>(null);
 
-  // Two-finger pinch/pan tracking
+  // Two-finger pinch/pan tracking + 500ms touch long-press context menu
   const activeTouchesRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
   const pinchStateRef = useRef<{
     lastDist: number;
     lastMidX: number;
     lastMidY: number;
     currentZoom: number;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    targetEl: EventTarget | null;
   } | null>(null);
 
   const staticRafRef = useRef<number | null>(null);
@@ -457,8 +488,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           ),
         )
       : fitPageZoom;
-    onFitMetricsChange({ fitPageZoom, fitWidthZoom, fitContentZoom });
-  }, [dims.height, dims.width, elements, onFitMetricsChange]);
+    onFitMetricsChange?.({ fitPageZoom, fitWidthZoom, fitContentZoom });
+    if (autoFitInitial && !autoFittedPagesRef.current.has(page.id)) {
+      autoFittedPagesRef.current.add(page.id);
+      if (availW < dims.width - 12) {
+        onViewportChange(page.id, { zoom: Math.max(0.35, Math.min(1, fitWidthZoom)) });
+      } else if (availW >= 1500 && dims.width < availW * 0.65) {
+        const ultraZoom = Math.min(
+          1.65,
+          Math.max(1, Math.round(((availW * 0.72) / dims.width) * 100) / 100),
+        );
+        if (ultraZoom > 1.05) {
+          onViewportChange(page.id, { zoom: ultraZoom });
+        }
+      }
+    }
+  }, [autoFitInitial, dims.height, dims.width, elements, onFitMetricsChange, onViewportChange, page.id]);
 
   // Triggered when user clicks "Fit content" in View menu
   useEffect(() => {
@@ -639,6 +684,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   }, [redrawStaticImmediate, elements]);
 
   const wasCollapsedRef = useRef(false);
+  const autoFittedPagesRef = useRef<Set<string>>(new Set());
   const latestViewportRef = useRef(viewport);
   latestViewportRef.current = viewport;
 
@@ -1316,17 +1362,209 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     ],
   );
 
+  const clearTouchLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => () => clearTouchLongPress(), [clearTouchLongPress]);
+
+  const resolveContextTarget = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      eventTarget: EventTarget | null,
+      preferSelection = false,
+    ): {
+      pagePoint: Point2D;
+      target: PageCanvasContextRequest['target'];
+    } => {
+      const el = eventTarget instanceof HTMLElement ? eventTarget : null;
+      const instrEl = el?.closest?.('[data-instrument]') as HTMLElement | null;
+      const pagePoint = toPagePoint(clientX, clientY, {});
+      const instrKind = instrEl?.dataset.instrument;
+      if (instrKind === 'ruler' || instrKind === 'protractor' || instrKind === 'compass') {
+        return { pagePoint, target: { kind: 'instrument', instrument: instrKind } };
+      }
+
+      if (preferSelection && selectedElements.length > 0) {
+        return { pagePoint, target: { kind: 'selection', elements: selectedElements } };
+      }
+
+      const objEl = el?.closest?.('[data-object-id]') as HTMLElement | null;
+      const domObjId = objEl?.dataset.objectId ?? null;
+      if (domObjId) {
+        if (selectedSet.has(domObjId) && selectedElements.length > 0) {
+          return { pagePoint, target: { kind: 'selection', elements: selectedElements } };
+        }
+        const hitObj = elements.find((item) => item.id === domObjId);
+        if (hitObj) {
+          const groupIds = new Set(expandSelectionWithGroups(new Set([hitObj.id]), elements));
+          return {
+            pagePoint,
+            target: {
+              kind: 'selection',
+              elements: elements.filter((item) => groupIds.has(item.id)),
+            },
+          };
+        }
+      }
+
+      if (selectedElements.length > 0) {
+        const hitSelected = selectedElements.some((item) =>
+          hitTestElement(item, pagePoint, 10 / zoom),
+        );
+        if (hitSelected) {
+          return { pagePoint, target: { kind: 'selection', elements: selectedElements } };
+        }
+      }
+
+      const orderedDesc = [...elements].sort((a, b) => b.layerOrder - a.layerOrder);
+      const hit = orderedDesc.find((item) => hitTestElement(item, pagePoint, 10 / zoom));
+      if (hit) {
+        if (selectedSet.has(hit.id) && selectedElements.length > 0) {
+          return { pagePoint, target: { kind: 'selection', elements: selectedElements } };
+        }
+        const groupIds = new Set(expandSelectionWithGroups(new Set([hit.id]), elements));
+        return {
+          pagePoint,
+          target: {
+            kind: 'selection',
+            elements: elements.filter((item) => groupIds.has(item.id)),
+          },
+        };
+      }
+
+      return { pagePoint, target: { kind: 'empty' } };
+    },
+    [elements, selectedElements, selectedSet, toPagePoint, zoom],
+  );
+
+  const openCanvasContextMenu = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      source: ContextMenuInputSource,
+      eventTarget: EventTarget | null,
+      forcedInstrument?: 'ruler' | 'protractor' | 'compass',
+      preferSelection = false,
+    ): boolean => {
+      if (!onResolveContextMenu) return false;
+      const resolved = forcedInstrument
+        ? {
+            pagePoint: toPagePoint(clientX, clientY, {}),
+            target: { kind: 'instrument' as const, instrument: forcedInstrument },
+          }
+        : resolveContextTarget(clientX, clientY, eventTarget, preferSelection);
+      const req = onResolveContextMenu({
+        clientX,
+        clientY,
+        pagePoint: resolved.pagePoint,
+        source,
+        target: resolved.target,
+      });
+      if (!req) return false;
+      openMenu(req);
+      return true;
+    },
+    [onResolveContextMenu, openMenu, resolveContextTarget, toPagePoint],
+  );
+
+  useEffect(() => {
+    return registerArea('writing-panel', (x, y, source) => {
+      if (!onResolveContextMenu) return null;
+      const resolved = resolveContextTarget(x, y, null, source === 'keyboard');
+      return onResolveContextMenu({
+        clientX: x,
+        clientY: y,
+        pagePoint: resolved.pagePoint,
+        source,
+        target: resolved.target,
+      });
+    });
+  }, [onResolveContextMenu, registerArea, resolveContextTarget]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onKbMenu = (ev: Event) => {
+      const ce = ev as CustomEvent<{ handled: boolean }>;
+      if (!onResolveContextMenu) return;
+      const wrapper = pageWrapperRef.current;
+      const targetEl = ev.target;
+      let cx = Math.round(window.innerWidth / 2);
+      let cy = Math.round(window.innerHeight / 2);
+      if (wrapper && selectionBounds && selectedElements.length > 0) {
+        const wr = wrapper.getBoundingClientRect();
+        cx = Math.round(wr.left + (selectionBounds.x + selectionBounds.width / 2) * zoom);
+        cy = Math.round(wr.top + (selectionBounds.y + selectionBounds.height / 2) * zoom);
+      } else if (editingTextId && wrapper) {
+        const editEl = elements.find((item) => item.id === editingTextId);
+        if (editEl) {
+          const wr = wrapper.getBoundingClientRect();
+          cx = Math.round(wr.left + (editEl.position.x + 40) * zoom);
+          cy = Math.round(wr.top + (editEl.position.y + 24) * zoom);
+        }
+      } else {
+        const sr = scroller.getBoundingClientRect();
+        cx = Math.round(sr.left + sr.width / 2);
+        cy = Math.round(sr.top + sr.height / 2);
+      }
+      if (openCanvasContextMenu(cx, cy, 'keyboard', targetEl, undefined, true)) {
+        ce.detail.handled = true;
+        ev.preventDefault();
+      }
+    };
+    scroller.addEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKbMenu);
+    return () => scroller.removeEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKbMenu);
+  }, [
+    editingTextId,
+    elements,
+    onResolveContextMenu,
+    openCanvasContextMenu,
+    selectedElements.length,
+    selectionBounds,
+    zoom,
+  ]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Secondary mouse button or stylus barrel button must never draw, erase, select, or leave a dot.
+    if (isSecondaryOrBarrelPointerDown(e)) return;
+
     const pointerType = (e.pointerType || 'mouse') as StrokeInputType;
 
-    // Two-finger pinch & pan
+    // Two-finger pinch & pan + single-finger 500ms long-press context menu
     if (pointerType === 'touch') {
       activeTouchesRef.current.set(e.pointerId, {
         clientX: e.clientX,
         clientY: e.clientY,
       });
 
+      if (activeTouchesRef.current.size === 1 && !spacePressedRef.current) {
+        clearTouchLongPress();
+        const originTarget = e.target;
+        const clientX = e.clientX;
+        const clientY = e.clientY;
+        const pId = e.pointerId;
+        longPressOriginRef.current = {
+          pointerId: pId,
+          clientX,
+          clientY,
+          targetEl: originTarget,
+        };
+        longPressTimerRef.current = window.setTimeout(() => {
+          clearTouchLongPress();
+          cancelInProgressGesture();
+          activeTouchesRef.current.clear();
+          openCanvasContextMenu(clientX, clientY, 'touch', originTarget);
+        }, 500);
+      }
+
       if (activeTouchesRef.current.size === 2) {
+        clearTouchLongPress();
         cancelInProgressGesture();
         gestureModeRef.current = 'pinch';
         const pts = Array.from(activeTouchesRef.current.values());
@@ -1340,7 +1578,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         e.preventDefault();
         return;
       }
-      if (activeTouchesRef.current.size > 2) return;
+      if (activeTouchesRef.current.size > 2) {
+        clearTouchLongPress();
+        return;
+      }
     }
 
     if (activePointerIdRef.current !== null) return;
@@ -1575,6 +1816,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const pointerType = (e.pointerType || 'mouse') as StrokeInputType;
+
+    if (
+      pointerType === 'touch' &&
+      longPressOriginRef.current &&
+      longPressOriginRef.current.pointerId === e.pointerId
+    ) {
+      const orig = longPressOriginRef.current;
+      if (Math.hypot(e.clientX - orig.clientX, e.clientY - orig.clientY) > 8) {
+        clearTouchLongPress();
+      }
+    }
 
     // Two-finger pinch & pan
     if (pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
@@ -1882,6 +2134,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const finishGesture = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     if (e.pointerType === 'touch') {
+      if (longPressOriginRef.current?.pointerId === e.pointerId) {
+        clearTouchLongPress();
+      }
       activeTouchesRef.current.delete(e.pointerId);
       if (gestureModeRef.current === 'pinch' && activeTouchesRef.current.size < 2) {
         pinchStateRef.current = null;
@@ -2263,12 +2518,19 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   return (
     <div
       ref={scrollRef}
+      data-context-area="writing-panel"
       onScroll={handleScroll}
       onWheel={handleWheel}
       onDragOver={handleCanvasDragOver}
       onDragLeave={handleCanvasDragLeave}
       onDrop={handleCanvasDrop}
-      className="relative flex-1 overflow-auto bg-[var(--ink-desk)] p-6 sm:p-8 focus:outline-none"
+      onContextMenu={(e) => {
+        if (isNativeEditableContextTarget(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openCanvasContextMenu(e.clientX, e.clientY, 'mouse', e.target);
+      }}
+      className="relative flex-1 overflow-auto bg-[var(--ink-desk)] p-2 sm:p-5 2xl:p-6 focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] focus-visible:outline-offset-[-2px]"
       tabIndex={0}
       aria-label={`Canvas workspace for ${page.title}`}
     >
@@ -2720,6 +2982,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             onRulerChange={onRulerChange}
             onProtractorChange={onProtractorChange}
             onCompassChange={onCompassChange}
+            onOpenInstrumentContextMenu={(instrument, cx, cy, src) => {
+              openCanvasContextMenu(cx, cy, src, null, instrument);
+            }}
             onDrawProtractorRay={(start, end, includeBaseline, baselineEnd) => {
               const maxLayer = elements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
               const created: PageElement[] = [];

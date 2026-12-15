@@ -24,8 +24,11 @@ html,
 body,
 #root {
   height: 100%;
+  width: 100%;
+  max-width: 100vw;
   margin: 0;
   padding: 0;
+  overflow-x: hidden;
   font-family: "Atkinson Hyperlegible", system-ui, -apple-system, sans-serif;
   font-size: 14px;
   color: var(--ink-text);
@@ -40,9 +43,34 @@ textarea {
   font-family: inherit;
 }
 
-:focus-visible {
-  outline: 2px solid var(--ink-accent);
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:not(.ProseMirror):focus-visible {
+  outline: 2px solid var(--ink-accent) !important;
   outline-offset: 2px;
+}
+
+/* Guarantee WCAG AA contrast when bright Dark-mode or custom accents have white text */
+html.ink-accent-light .bg-\[var\(--ink-accent\)\].text-white {
+  color: #0F172A !important;
+}
+
+html.ink-danger-light .bg-\[var\(--ink-danger\)\].text-white {
+  color: #0F172A !important;
+}
+
+/* Ensure >= 44px minimum touch targets on touch screens & narrow mobile viewports */
+@media (pointer: coarse), (max-width: 767px) {
+  .ink-touch-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ink-touch-row {
+    min-height: 44px;
+  }
 }
 
 /* TipTap rich text & tables inside page-unit canvas text boxes */

@@ -88,7 +88,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
   const [symbolsOpen, setSymbolsOpen] = useState(false);
 
   const btn = (active: boolean) =>
-    `inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-35 ${
+    `ink-touch-btn inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-35 ${
       active
         ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
         : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
@@ -97,7 +97,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
   return (
     <header
       aria-label="Teaching and presentation controls"
-      className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur-sm"
+      className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-2 sm:px-3 py-1.5 text-xs shadow-sm backdrop-blur-sm"
     >
       {/* Left: Page navigation (PageUp / PageDown + clickable arrows) */}
       <div className="flex items-center gap-1.5">
@@ -111,7 +111,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
-        <span className="max-w-[160px] truncate px-1 text-xs font-semibold tabular-nums">
+        <span className="max-w-[140px] sm:max-w-[160px] truncate px-1 text-xs font-semibold tabular-nums">
           {pageTitle} ({pageIndex + 1}/{Math.max(1, pageCount)})
         </span>
         <button
@@ -177,6 +177,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
           disabled={isReadOnly}
           onClick={() => onSelectTool('highlighter')}
           title="Highlighter"
+          aria-label="Highlighter"
           aria-pressed={activeTool === 'highlighter'}
           className={btn(activeTool === 'highlighter')}
         >
@@ -187,6 +188,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
           disabled={isReadOnly}
           onClick={() => onSelectTool('eraser')}
           title="Eraser"
+          aria-label="Eraser"
           aria-pressed={activeTool === 'eraser'}
           className={btn(activeTool === 'eraser')}
         >
@@ -251,6 +253,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
           type="button"
           onClick={onToggleRuler}
           title="Toggle ruler"
+          aria-label="Toggle ruler"
           aria-pressed={rulerVisible}
           className={btn(rulerVisible)}
         >
@@ -260,6 +263,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
           type="button"
           onClick={onToggleProtractor}
           title="Toggle protractor"
+          aria-label="Toggle protractor"
           aria-pressed={protractorVisible}
           className={btn(protractorVisible)}
         >

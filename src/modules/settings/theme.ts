@@ -90,6 +90,25 @@ export function resolveThemePalette(
   };
 }
 
+function isLightHexColour(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean) && !/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return false;
+  }
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.56;
+}
+
 export function applyThemeToDocument(
   preset: ThemePreset,
   customAccent?: string,
@@ -116,6 +135,9 @@ export function applyThemeToDocument(
     } else {
       root.classList.remove('dark');
     }
+
+    root.classList.toggle('ink-accent-light', isLightHexColour(palette.accent));
+    root.classList.toggle('ink-danger-light', isLightHexColour(palette.danger));
   };
 
   apply();

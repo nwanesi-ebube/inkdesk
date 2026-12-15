@@ -7,6 +7,7 @@ import {
   extractPlainTextFromJson,
   isSafeLinkUrl,
 } from './tiptapExtensions';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 export interface ActiveTextBoxHandle {
   elementId: string;
@@ -226,6 +227,7 @@ export const TextBoxItem: React.FC<TextBoxItemProps> = ({
     e: React.PointerEvent,
     kind: 'move' | 'resize-r' | 'resize-b' | 'resize-se',
   ) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractiveTool) return;
     e.stopPropagation();
     e.preventDefault();
@@ -309,6 +311,7 @@ export const TextBoxItem: React.FC<TextBoxItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractiveTool) return;
         e.stopPropagation();
         if (activeTool === 'text' && !isReadOnly) {

@@ -1,17 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   Archive,
+  ArrowDown,
+  ArrowUp,
+  Bold,
   BookOpen,
   Check,
   ChevronDown,
+  ClipboardPaste,
   Clock,
   Columns2,
   Compass as CompassIcon,
   Copy,
+  Crop,
   Download,
   Eraser,
   Expand,
+  EyeOff,
   FilePenLine,
   FilePlus2,
   FolderInput,
@@ -19,6 +29,7 @@ import {
   Hand,
   Highlighter,
   History,
+  Italic,
   Keyboard,
   Lasso,
   LayoutGrid,
@@ -30,12 +41,16 @@ import {
   Minus,
   MousePointer2,
   PanelLeftOpen,
+  Pause,
   Pen,
   Pencil,
+  Play,
   Pointer,
   Presentation,
   Printer,
   Redo2,
+  RotateCcw,
+  RotateCw,
   Ruler as RulerIcon,
   Scissors,
   Settings as SettingsIcon,
@@ -45,8 +60,11 @@ import {
   Smartphone,
   Sparkles,
   Star,
+  Strikethrough,
+  Table2,
   Trash2,
   Type,
+  Underline,
   Undo2,
   Ungroup,
   Upload,
@@ -73,6 +91,7 @@ import {
   PEN_WIDTH_PRESETS,
   SHAPE_FILL_COLOURS,
   SHAPE_TOOL_OPTIONS,
+  UNITS_PER_CM,
   UNITS_PER_MM,
 } from '../../constants/app';
 import type {
@@ -109,7 +128,9 @@ import type {
   Point2D,
   PrintoutElement,
   ProtractorState,
+  ReferencePageLayout,
   ReferenceTab,
+  ReferenceVisibleGroups,
   RulerState,
   SaveStatus,
   Section,
@@ -122,8 +143,17 @@ import type {
   TextElement,
   ThemePreset,
 } from '../../types/inkdesk';
-import { PageCanvas, type PageCanvasFitMetrics } from '../canvas/PageCanvas';
+import {
+  PageCanvas,
+  type PageCanvasContextRequest,
+  type PageCanvasFitMetrics,
+} from '../canvas/PageCanvas';
 import { PageTabsBar } from '../canvas/PageTabsBar';
+import {
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuRequest,
+} from '../contextMenu';
 import type { BackupImportResult } from '../importExport/backupService';
 import { ExportModal, type ExportFormat, type ExportScope } from '../importExport/ExportModal';
 import { printPageEntries } from '../importExport/exportService';
@@ -162,8 +192,10 @@ import { SplitScreenView } from '../split/SplitScreenView';
 import {
   cloneElementsWithOffset,
   getElementsBounds,
+  rotateElementsAroundCenter,
   scaleElementsFromBounds,
 } from '../shapes/selectionEngine';
+import { buildShapeElement } from '../shapes/shapeEngine';
 import { Sidebar } from '../notebooks/Sidebar';
 import { SettingsModal, type SettingsTab } from '../settings/SettingsModal';
 import {
@@ -185,11 +217,13 @@ import {
   isSupportedImageFile,
   isSupportedVideoFile,
   saveFileAsAsset,
+  triggerBlobDownload,
   validateImageBlob,
   validateMediaBlob,
 } from '../storage/assetManager';
 import {
   createDefaultFloatingToolbar,
+  createDefaultReferenceVisibleGroups,
   createDefaultSettings,
   createDefaultSplitLayout,
   createDefaultTeachingDefaults,
@@ -210,6 +244,7 @@ import { getTemplateById } from '../templates/templatesEngine';
 import { EquationModal } from '../text/EquationModal';
 import { HomeRibbon } from '../text/HomeRibbon';
 import type { ActiveTextBoxHandle } from '../text/TextBoxItem';
+import { copyTextToClipboard } from '../text/textHelpers';
 import {
   createEmptyTextDocJson,
   createTableDocJson,
@@ -217,6 +252,8 @@ import {
 } from '../text/tiptapExtensions';
 import { FloatingToolbar } from '../toolbar/FloatingToolbar';
 import { ClearPageDialog, ConfirmDialog, type ClearScope } from './ConfirmDialog';
+import { OfflineIndicator } from './OfflineIndicator';
+import { PWAInstallButton } from './PWAInstallButton';
 import { RecycleBinModal } from './RecycleBinModal';
 
 interface PendingChanges {
@@ -247,7 +284,12 @@ function createEmptyPending(): PendingChanges {
 
 export const InkdeskWorkspace: React.FC = () => {
   const [loading, setLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState<{ percent: number; stage: string }>({
+    percent: 8,
+    stage: 'Opening notebook storage…',
+  });
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
@@ -319,6 +361,13 @@ export const InkdeskWorkspace: React.FC = () => {
   }>({ open: false, editing: null });
   const textHandlesRef = useRef<Map<string, ActiveTextBoxHandle>>(new Map());
   const [editorRevision, setEditorRevision] = useState(0);
+  const { closeMenu } = useContextMenu();
+  const [instrumentValueModal, setInstrumentValueModal] = useState<{
+    kind: 'ruler-angle' | 'protractor-angle' | 'compass-radius';
+    value: string;
+  } | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImageTargetRef = useRef<ImageElement | null>(null);
 
   // Dialog & modal states
   const [editingNotebookTitle, setEditingNotebookTitle] = useState(false);
@@ -531,9 +580,12 @@ export const InkdeskWorkspace: React.FC = () => {
   const loadFromStorage = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setLoadProgress({ percent: 5, stage: 'Opening notebook storage…' });
     try {
       await requestPersistentStorage();
-      const snap = await storageRepository.loadWorkspace();
+      const snap = await storageRepository.loadWorkspace((percent, stage) => {
+        setLoadProgress({ percent, stage });
+      });
       setNotebooks(snap.notebooks);
       setSections(snap.sections);
       setPages(snap.pages);
@@ -562,11 +614,15 @@ export const InkdeskWorkspace: React.FC = () => {
         activePgId = activePgs[0]?.id ?? null;
       }
 
+      setLoadProgress({ percent: 94, stage: 'Loading lesson workspaces…' });
       const loadedLessons = await listLessons();
       setLessons(loadedLessons);
 
+      setLoadProgress({ percent: 100, stage: 'Workspace ready' });
+      const isPhoneInitial = typeof window !== 'undefined' && window.innerWidth < 768;
       setSettings({
         ...snap.settings,
+        sidebarOpen: isPhoneInitial ? false : snap.settings.sidebarOpen,
         activeNotebookId: activeNbId,
         activeSectionId: activeSecId,
         activePageId: activePgId,
@@ -754,22 +810,40 @@ export const InkdeskWorkspace: React.FC = () => {
     [scheduleSave],
   );
 
-  const splitLayout: SplitLayoutConfig = useMemo(
-    () => ({
-      ...createDefaultSplitLayout(),
+  const splitLayout: SplitLayoutConfig = useMemo(() => {
+    const defaults = createDefaultSplitLayout();
+    return {
+      ...defaults,
       ...(settings.splitLayout ?? {}),
-    }),
-    [settings.splitLayout],
-  );
+      referenceVisibleGroups: {
+        ...(defaults.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups()),
+        ...(settings.splitLayout?.referenceVisibleGroups ?? {}),
+      },
+    };
+  }, [settings.splitLayout]);
 
   const updateSplitLayout = useCallback(
     (patch: Partial<SplitLayoutConfig>) => {
       setSettings((prev) => {
+        const defaults = createDefaultSplitLayout();
         const current: SplitLayoutConfig = {
-          ...createDefaultSplitLayout(),
+          ...defaults,
           ...(prev.splitLayout ?? {}),
+          referenceVisibleGroups: {
+            ...(defaults.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups()),
+            ...(prev.splitLayout?.referenceVisibleGroups ?? {}),
+          },
         };
-        const nextLayout: SplitLayoutConfig = { ...current, ...patch };
+        const nextLayout: SplitLayoutConfig = {
+          ...current,
+          ...patch,
+          referenceVisibleGroups: patch.referenceVisibleGroups
+            ? {
+                ...(current.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups()),
+                ...patch.referenceVisibleGroups,
+              }
+            : current.referenceVisibleGroups,
+        };
         const next: AppSettings = {
           ...prev,
           splitLayout: nextLayout,
@@ -819,6 +893,12 @@ export const InkdeskWorkspace: React.FC = () => {
     (splitLayout.viewMode === 'split' &&
       (splitLayout.collapsedPane === 'board' ||
         (splitLayout.collapsedPane === 'none' && splitLayout.activePane === 'reference')));
+
+  // Close open context menu when active tool or active panel changes
+  const activePdfToolKey = pdfUndoBridge?.activeTool ?? '';
+  useEffect(() => {
+    closeMenu();
+  }, [settings.activeTool, activePdfToolKey, isReferenceUndoActive, closeMenu]);
 
   const workspaceDefaults = useMemo(
     () => ({
@@ -2936,19 +3016,24 @@ export const InkdeskWorkspace: React.FC = () => {
       if (e.defaultPrevented) return;
       if (isTypingTarget(e.target)) return;
 
-      // PageUp / PageDown presentation navigation (always active in Teaching Mode or Board mode)
-      if ((teachingMode || !isReferenceUndoActive) && activePage) {
-        if (e.key === 'PageUp') {
+      // PageUp / PageDown presentation navigation routed to the active panel
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        const delta = e.key === 'PageUp' ? -1 : 1;
+        if (!teachingMode && isReferenceUndoActive && pdfUndoBridge) {
           e.preventDefault();
-          const idx = activePages.findIndex((p) => p.id === activePage.id);
-          if (idx > 0) selectPage(activePages[idx - 1].id);
+          const targetPage = Math.max(
+            1,
+            Math.min(pdfUndoBridge.numPages, pdfUndoBridge.currentPage + delta),
+          );
+          pdfUndoBridge.jumpToPage(targetPage);
           return;
         }
-        if (e.key === 'PageDown') {
+        if ((teachingMode || !isReferenceUndoActive) && activePage) {
           e.preventDefault();
           const idx = activePages.findIndex((p) => p.id === activePage.id);
-          if (idx >= 0 && idx < activePages.length - 1) {
-            selectPage(activePages[idx + 1].id);
+          const nextIdx = idx + delta;
+          if (nextIdx >= 0 && nextIdx < activePages.length) {
+            selectPage(activePages[nextIdx].id);
           }
           return;
         }
@@ -2964,6 +3049,12 @@ export const InkdeskWorkspace: React.FC = () => {
           exitTeachingMode();
           return;
         }
+      }
+
+      if (matchesShortcutEvent(e, shortcuts.toggleReferenceTools)) {
+        e.preventDefault();
+        updateSplitLayout({ referenceToolsCollapsed: !splitLayout.referenceToolsCollapsed });
+        return;
       }
 
       if (matchesShortcutEvent(e, shortcuts.toggleFloatingToolbar)) {
@@ -3143,9 +3234,11 @@ export const InkdeskWorkspace: React.FC = () => {
     selectedIds.length,
     settings.shortcuts,
     settings.sidebarOpen,
+    splitLayout.referenceToolsCollapsed,
     teachingMode,
     updateFloatingToolbar,
     updateSettings,
+    updateSplitLayout,
   ]);
 
   // Auto-dismiss undo toast after 8 seconds
@@ -3767,6 +3860,54 @@ export const InkdeskWorkspace: React.FC = () => {
     [settings.activeReferenceTabId, settings.referenceTabs, updateSettings],
   );
 
+  const handleCloseOtherReferenceTabs = useCallback(
+    (keepTabId: string) => {
+      const curTabs = settings.referenceTabs ?? [];
+      const kept = curTabs.filter((t) => t.id === keepTabId);
+      if (kept.length === 0) return;
+      updateSettings({
+        referenceTabs: kept,
+        activeReferenceTabId: keepTabId,
+      });
+    },
+    [settings.referenceTabs, updateSettings],
+  );
+
+  const handleReorderReferenceTab = useCallback(
+    (tabId: string, direction: -1 | 1) => {
+      const curTabs = [...(settings.referenceTabs ?? [])];
+      const idx = curTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= curTabs.length) return;
+      const [moved] = curTabs.splice(idx, 1);
+      curTabs.splice(targetIdx, 0, moved);
+      updateSettings({ referenceTabs: curTabs });
+    },
+    [settings.referenceTabs, updateSettings],
+  );
+
+  const handleToggleReferenceGroup = useCallback(
+    (group: keyof ReferenceVisibleGroups) => {
+      const currentGroups =
+        splitLayout.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups();
+      updateSplitLayout({
+        referenceVisibleGroups: {
+          ...currentGroups,
+          [group]: !currentGroups[group],
+        },
+      });
+    },
+    [splitLayout.referenceVisibleGroups, updateSplitLayout],
+  );
+
+  const handleChangeReferencePageLayout = useCallback(
+    (pageLayout: ReferencePageLayout) => {
+      updateSplitLayout({ referencePageLayout: pageLayout });
+    },
+    [updateSplitLayout],
+  );
+
   const handleOpenFilesInReferenceViewer = useCallback(
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList);
@@ -4119,39 +4260,6 @@ export const InkdeskWorkspace: React.FC = () => {
     [settings.activeLessonId, updateSettings],
   );
 
-  if (loading) {
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--ink-desk)] text-[var(--ink-text)]">
-        <div className="rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] px-6 py-4 text-sm shadow-sm">
-          Opening {APP_NAME} workspace…
-        </div>
-      </div>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--ink-desk)] p-6 text-[var(--ink-text)]">
-        <div className="max-w-md rounded-xl border border-[var(--ink-danger)]/40 bg-[var(--ink-surface)] p-6 shadow-lg">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-danger)]" />
-            <div>
-              <h1 className="text-base font-semibold">Unable to open {APP_NAME}</h1>
-              <p className="mt-1.5 text-sm text-[var(--ink-text-muted)]">{loadError}</p>
-              <button
-                type="button"
-                onClick={() => void loadFromStorage()}
-                className="mt-4 rounded-lg bg-[var(--ink-accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90"
-              >
-                Try again
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const activeViewport = activePage
     ? getViewport(activePage.id)
     : { scrollLeft: 0, scrollTop: 0, zoom: 1 };
@@ -4171,6 +4279,1710 @@ export const InkdeskWorkspace: React.FC = () => {
     if (isReferenceUndoActive) pdfUndoBridge?.redo();
     else handleRedo();
   };
+
+  // Add-On A: Writing panel right-click / long-press / keyboard context menu helpers
+  const pasteClipboardAtPoint = useCallback(
+    (pt: Point2D) => {
+      if (isReadOnly || !activePage || clipboardElements.length === 0) return;
+      const bounds = getElementsBounds(clipboardElements);
+      const maxLayer = activePageElements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const dx = bounds ? pt.x - bounds.x : 22;
+      const dy = bounds ? pt.y - bounds.y : 22;
+      const pasted = cloneElementsWithOffset(clipboardElements, dx, dy, maxLayer).map((el) => ({
+        ...el,
+        pageId: activePage.id,
+      }));
+      handleCommitElements(pasted, 'Paste');
+      setSelectedIds(pasted.map((el) => el.id));
+    },
+    [activePage, activePageElements, clipboardElements, handleCommitElements, isReadOnly],
+  );
+
+  const reorderTargetElementsLayer = useCallback(
+    (targets: PageElement[], mode: 'front' | 'forward' | 'backward' | 'back') => {
+      if (isReadOnly || targets.length === 0) return;
+      const targetIds = new Set(targets.map((t) => t.id));
+      const now = Date.now();
+      const sorted = [...activePageElements].sort((a, b) => a.layerOrder - b.layerOrder);
+      let reordered: PageElement[];
+
+      if (mode === 'front') {
+        const others = sorted.filter((el) => !targetIds.has(el.id));
+        const picked = sorted.filter((el) => targetIds.has(el.id));
+        reordered = [...others, ...picked];
+      } else if (mode === 'back') {
+        const picked = sorted.filter((el) => targetIds.has(el.id));
+        const others = sorted.filter((el) => !targetIds.has(el.id));
+        reordered = [...picked, ...others];
+      } else if (mode === 'forward') {
+        reordered = [...sorted];
+        for (let i = reordered.length - 2; i >= 0; i--) {
+          if (targetIds.has(reordered[i].id) && !targetIds.has(reordered[i + 1].id)) {
+            const tmp = reordered[i];
+            reordered[i] = reordered[i + 1];
+            reordered[i + 1] = tmp;
+          }
+        }
+      } else {
+        reordered = [...sorted];
+        for (let i = 1; i < reordered.length; i++) {
+          if (targetIds.has(reordered[i].id) && !targetIds.has(reordered[i - 1].id)) {
+            const tmp = reordered[i];
+            reordered[i] = reordered[i - 1];
+            reordered[i - 1] = tmp;
+          }
+        }
+      }
+
+      const removed: PageElement[] = [];
+      const added: PageElement[] = [];
+      reordered.forEach((el, idx) => {
+        const nextLayer = idx + 1;
+        if (el.layerOrder !== nextLayer) {
+          removed.push(el);
+          added.push({ ...el, layerOrder: nextLayer, updatedAt: now });
+        }
+      });
+      if (removed.length > 0) {
+        handleUpdateElements(removed, added, 'Change layer order');
+      }
+    },
+    [activePageElements, handleUpdateElements, isReadOnly],
+  );
+
+  const alignTargetElements = useCallback(
+    (targets: PageElement[], align: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom') => {
+      if (isReadOnly || targets.length < 2) return;
+      const groupBounds = getElementsBounds(targets);
+      if (!groupBounds) return;
+      const now = Date.now();
+      const updated = targets.map((el) => {
+        let dx = 0;
+        let dy = 0;
+        if (align === 'left') dx = groupBounds.x - el.position.x;
+        else if (align === 'center') {
+          dx = groupBounds.x + groupBounds.width / 2 - (el.position.x + el.size.width / 2);
+        } else if (align === 'right') {
+          dx = groupBounds.x + groupBounds.width - (el.position.x + el.size.width);
+        } else if (align === 'top') dy = groupBounds.y - el.position.y;
+        else if (align === 'middle') {
+          dy = groupBounds.y + groupBounds.height / 2 - (el.position.y + el.size.height / 2);
+        } else if (align === 'bottom') {
+          dy = groupBounds.y + groupBounds.height - (el.position.y + el.size.height);
+        }
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return el;
+
+        if (el.type === 'stroke') {
+          const pts = el.points.map((p) => ({
+            ...p,
+            x: Math.round((p.x + dx) * 100) / 100,
+            y: Math.round((p.y + dy) * 100) / 100,
+          }));
+          return {
+            ...el,
+            points: pts,
+            position: { x: el.position.x + dx, y: el.position.y + dy },
+            updatedAt: now,
+          };
+        }
+        if (el.type === 'shape') {
+          const nextData = { ...el.data };
+          if (nextData.x1 !== undefined) nextData.x1 += dx;
+          if (nextData.y1 !== undefined) nextData.y1 += dy;
+          if (nextData.x2 !== undefined) nextData.x2 += dx;
+          if (nextData.y2 !== undefined) nextData.y2 += dy;
+          if (nextData.cx !== undefined) nextData.cx += dx;
+          if (nextData.cy !== undefined) nextData.cy += dy;
+          return {
+            ...el,
+            position: { x: el.position.x + dx, y: el.position.y + dy },
+            data: nextData,
+            updatedAt: now,
+          };
+        }
+        return {
+          ...el,
+          position: { x: el.position.x + dx, y: el.position.y + dy },
+          updatedAt: now,
+        };
+      });
+      handleUpdateElements(targets, updated, `Align ${align}`);
+    },
+    [handleUpdateElements, isReadOnly],
+  );
+
+  const rotateTargetElements90 = useCallback(
+    (targets: PageElement[]) => {
+      if (isReadOnly || targets.length === 0) return;
+      const bounds = getElementsBounds(targets);
+      if (!bounds) return;
+      const center: Point2D = {
+        x: bounds.x + bounds.width / 2,
+        y: bounds.y + bounds.height / 2,
+      };
+      const rotated = rotateElementsAroundCenter(
+        targets,
+        center,
+        Math.PI / 2,
+        activePageElements,
+      );
+      handleUpdateElements(targets, rotated, 'Rotate 90°');
+    },
+    [activePageElements, handleUpdateElements, isReadOnly],
+  );
+
+  const resetImageToNaturalSize = useCallback(
+    async (imgEl: ImageElement) => {
+      if (isReadOnly) return;
+      let natW = imgEl.naturalWidth;
+      let natH = imgEl.naturalHeight;
+      if (!natW || !natH) {
+        const asset = await getAssetById(imgEl.assetId);
+        if (asset) {
+          const dims = await validateImageBlob(asset.data, asset.name).catch(() => null);
+          if (dims) {
+            natW = dims.width;
+            natH = dims.height;
+          }
+        }
+      }
+      if (!natW || !natH) return;
+      const srcW = imgEl.crop ? (imgEl.crop.width / 100) * natW : natW;
+      const srcH = imgEl.crop ? (imgEl.crop.height / 100) * natH : natH;
+      const maxWidth = 600;
+      const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+      const nextSize = {
+        width: Math.max(48, Math.round(srcW * scale)),
+        height: Math.max(36, Math.round(srcH * scale)),
+      };
+      handleUpdateElements(
+        [imgEl],
+        [{ ...imgEl, size: nextSize, rotation: 0, updatedAt: Date.now() }],
+        'Reset image size',
+      );
+    },
+    [handleUpdateElements, isReadOnly],
+  );
+
+  const handleReplaceImageFileSelected = useCallback(
+    async (file: File) => {
+      const target = replaceImageTargetRef.current;
+      replaceImageTargetRef.current = null;
+      if (!target || isReadOnlyRef.current) return;
+      const fileName = file.name || `image-${Date.now()}`;
+      const mime = inferMimeType({ name: fileName, type: file.type });
+      if (!isSupportedImageFile({ name: fileName, type: mime })) {
+        setFileErrorModal({
+          title: `Unsupported image “${fileName}”`,
+          message: 'Please choose a PNG, JPG, WEBP, or GIF image.',
+        });
+        return;
+      }
+      try {
+        setFileProgress({ label: `Checking image ${fileName}…`, percent: 15 });
+        const natural = await validateImageBlob(file, fileName);
+        const saved = await saveFileAsAsset(file, fileName, mime, (pct, stage) =>
+          setFileProgress({ label: stage ?? `Saving ${fileName}…`, percent: pct }),
+        );
+        if (saved.storageWarning) setStorageWarning(saved.storageWarning);
+        const currentEl =
+          elementsRef.current.find(
+            (e): e is ImageElement => e.type === 'image' && e.id === target.id,
+          ) ?? target;
+        const aspect = natural.height / Math.max(1, natural.width);
+        const nextW = currentEl.size.width;
+        const nextH = Math.max(36, Math.round(nextW * aspect));
+        handleUpdateElements(
+          [currentEl],
+          [
+            {
+              ...currentEl,
+              assetId: saved.asset.id,
+              naturalWidth: natural.width,
+              naturalHeight: natural.height,
+              crop: undefined,
+              size: { width: nextW, height: nextH },
+              title: fileName,
+              updatedAt: Date.now(),
+            },
+          ],
+          `Replace image (${fileName})`,
+        );
+        setUndoToast({ message: `Replaced image with “${fileName}”.` });
+      } catch (err) {
+        setFileErrorModal({
+          title: `Could not replace image`,
+          message:
+            err instanceof Error
+              ? err.message
+              : `Unable to load “${fileName}” as PNG, JPG, WEBP, or GIF.`,
+        });
+      } finally {
+        setFileProgress(null);
+      }
+    },
+    [handleUpdateElements],
+  );
+
+  const toggleMediaPlayback = useCallback((mediaEl: MediaElement) => {
+    const wrapper = document.querySelector(`[data-object-id="${mediaEl.id}"]`);
+    const player = wrapper?.querySelector(
+      mediaEl.mediaKind === 'audio' ? 'audio' : 'video',
+    ) as HTMLMediaElement | null;
+    if (!player) return;
+    if (player.paused) {
+      void player.play().catch(() => undefined);
+    } else {
+      player.pause();
+    }
+  }, []);
+
+  const downloadElementAsset = useCallback(async (assetId: string, fallbackName: string) => {
+    const asset = await getAssetById(assetId);
+    if (!asset) return;
+    triggerBlobDownload(asset.data, asset.name || fallbackName);
+  }, []);
+
+  const addBookmarkAtPageY = useCallback(
+    (label: string, pageY: number) => {
+      if (isReadOnly || !activePage) return;
+      const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+      const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const now = Date.now();
+      const bm: BookmarkElement = {
+        id: crypto.randomUUID(),
+        type: 'bookmark',
+        pageId: activePage.id,
+        position: { x: 24, y: Math.max(24, Math.round(pageY)) },
+        size: { width: 170, height: 32 },
+        rotation: 0,
+        layerOrder: maxLayer + 1,
+        groupId: null,
+        createdAt: now,
+        updatedAt: now,
+        label,
+        colour: settings.customAccent || '#2253C8',
+      };
+      handleCommitElements([bm], 'Add bookmark');
+      setSelectedIds([bm.id]);
+    },
+    [activePage, handleCommitElements, isReadOnly, settings.customAccent],
+  );
+
+  const insertPageBreakAtPageY = useCallback(
+    (pageY: number) => {
+      if (isReadOnly || !activePage) return;
+      const pageEls = elementsRef.current.filter((e) => e.pageId === activePage.id);
+      const dims = getPageDimensions(activePage, pageEls);
+      const maxLayer = pageEls.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+      const now = Date.now();
+      const pb: PageBreakElement = {
+        id: crypto.randomUUID(),
+        type: 'page-break',
+        pageId: activePage.id,
+        position: { x: 0, y: Math.max(40, Math.round(pageY)) },
+        size: { width: dims.width, height: 24 },
+        rotation: 0,
+        layerOrder: maxLayer + 1,
+        groupId: null,
+        createdAt: now,
+        updatedAt: now,
+        label: 'Page break',
+      };
+      handleCommitElements([pb], 'Insert page break');
+      setSelectedIds([pb.id]);
+    },
+    [activePage, handleCommitElements, isReadOnly],
+  );
+
+  const handleResolveCanvasContextMenu = useCallback(
+    (req: PageCanvasContextRequest): ContextMenuRequest | null => {
+      if (!activePage) return null;
+      const { target, pagePoint, clientX, clientY, source } = req;
+
+      const normalizeDeg = (deg: number) => {
+        const mod = ((deg % 360) + 360) % 360;
+        return Math.round((mod > 180 ? mod - 360 : mod) * 10) / 10;
+      };
+
+      // 1. Measuring instruments
+      if (target.kind === 'instrument') {
+        if (target.instrument === 'ruler') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: 'Ruler',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'ruler-rot-plus15',
+                label: 'Rotate +15°',
+                icon: <RotateCw className="h-4 w-4" />,
+                onSelect: () =>
+                  setRulerState((r) => ({ ...r, angleDeg: normalizeDeg(r.angleDeg + 15) })),
+              },
+              {
+                type: 'action',
+                id: 'ruler-rot-minus15',
+                label: 'Rotate -15°',
+                icon: <RotateCcw className="h-4 w-4" />,
+                onSelect: () =>
+                  setRulerState((r) => ({ ...r, angleDeg: normalizeDeg(r.angleDeg - 15) })),
+              },
+              {
+                type: 'action',
+                id: 'ruler-snap-0',
+                label: 'Snap horizontal (0°)',
+                onSelect: () => setRulerState((r) => ({ ...r, angleDeg: 0 })),
+              },
+              {
+                type: 'action',
+                id: 'ruler-snap-90',
+                label: 'Snap vertical (90°)',
+                onSelect: () => setRulerState((r) => ({ ...r, angleDeg: 90 })),
+              },
+              {
+                type: 'action',
+                id: 'ruler-exact-angle',
+                label: 'Set exact angle…',
+                icon: <SlidersHorizontal className="h-4 w-4" />,
+                onSelect: () =>
+                  setInstrumentValueModal({
+                    kind: 'ruler-angle',
+                    value: String(Math.round(rulerState.angleDeg * 10) / 10),
+                  }),
+              },
+              { type: 'separator', id: 'ruler-sep-1' },
+              {
+                type: 'action',
+                id: 'ruler-reset',
+                label: 'Reset position',
+                onSelect: () =>
+                  setRulerState((r) => ({ ...r, x: 390, y: 360, angleDeg: 0 })),
+              },
+              {
+                type: 'action',
+                id: 'ruler-hide',
+                label: 'Hide ruler',
+                icon: <EyeOff className="h-4 w-4" />,
+                onSelect: () => setRulerState((r) => ({ ...r, visible: false })),
+              },
+            ],
+          };
+        }
+
+        if (target.instrument === 'protractor') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: 'Protractor',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'prot-rot-plus15',
+                label: 'Rotate +15°',
+                icon: <RotateCw className="h-4 w-4" />,
+                onSelect: () =>
+                  setProtractorState((p) => ({
+                    ...p,
+                    angleDeg: normalizeDeg(p.angleDeg + 15),
+                  })),
+              },
+              {
+                type: 'action',
+                id: 'prot-rot-minus15',
+                label: 'Rotate -15°',
+                icon: <RotateCcw className="h-4 w-4" />,
+                onSelect: () =>
+                  setProtractorState((p) => ({
+                    ...p,
+                    angleDeg: normalizeDeg(p.angleDeg - 15),
+                  })),
+              },
+              {
+                type: 'action',
+                id: 'prot-level',
+                label: 'Level baseline (0°)',
+                onSelect: () => setProtractorState((p) => ({ ...p, angleDeg: 0 })),
+              },
+              {
+                type: 'action',
+                id: 'prot-exact-angle',
+                label: 'Set exact angle…',
+                icon: <SlidersHorizontal className="h-4 w-4" />,
+                onSelect: () =>
+                  setInstrumentValueModal({
+                    kind: 'protractor-angle',
+                    value: String(Math.round(protractorState.angleDeg * 10) / 10),
+                  }),
+              },
+              { type: 'separator', id: 'prot-sep-1' },
+              {
+                type: 'action',
+                id: 'prot-reset',
+                label: 'Reset position',
+                onSelect: () =>
+                  setProtractorState((p) => ({ ...p, x: 390, y: 480, angleDeg: 0 })),
+              },
+              {
+                type: 'action',
+                id: 'prot-hide',
+                label: 'Hide protractor',
+                icon: <EyeOff className="h-4 w-4" />,
+                onSelect: () => setProtractorState((p) => ({ ...p, visible: false })),
+              },
+            ],
+          };
+        }
+
+        // Compass
+        return {
+          areaId: 'writing-panel',
+          areaTitle: 'Writing panel',
+          subtitle: 'Compass',
+          x: clientX,
+          y: clientY,
+          source,
+          items: [
+            {
+              type: 'action',
+              id: 'comp-set-radius',
+              label: `Set radius (${compassState.radiusCm.toFixed(1)} cm)…`,
+              icon: <SlidersHorizontal className="h-4 w-4" />,
+              onSelect: () =>
+                setInstrumentValueModal({
+                  kind: 'compass-radius',
+                  value: compassState.radiusCm.toFixed(1),
+                }),
+            },
+            {
+              type: 'action',
+              id: 'comp-draw-circle',
+              label: 'Draw full circle',
+              icon: <CompassIcon className="h-4 w-4" />,
+              disabled: isReadOnly,
+              onSelect: () => {
+                const radiusUnits = compassState.radiusCm * UNITS_PER_CM;
+                const maxLayer = activePageElements.reduce(
+                  (m, el) => Math.max(m, el.layerOrder),
+                  0,
+                );
+                const shape = buildShapeElement({
+                  pageId: activePage.id,
+                  shapeKind: 'arc',
+                  position: {
+                    x: compassState.x - radiusUnits,
+                    y: compassState.y - radiusUnits,
+                  },
+                  size: { width: radiusUnits * 2, height: radiusUnits * 2 },
+                  strokeColour: settings.defaultPenColour,
+                  fillColour: 'transparent',
+                  strokeWidth: Math.max(2, settings.shapeStrokeWidth ?? 2.6),
+                  opacity: 1,
+                  layerOrder: maxLayer + 1,
+                  data: {
+                    startAngleDeg: 0,
+                    endAngleDeg: 360,
+                  },
+                });
+                handleCommitShape(shape);
+              },
+            },
+            { type: 'separator', id: 'comp-sep-1' },
+            {
+              type: 'action',
+              id: 'comp-reset',
+              label: 'Reset position',
+              onSelect: () =>
+                setCompassState((c) => ({ ...c, x: 390, y: 420, armAngleDeg: -35 })),
+            },
+            {
+              type: 'action',
+              id: 'comp-hide',
+              label: 'Hide compass',
+              icon: <EyeOff className="h-4 w-4" />,
+              onSelect: () => setCompassState((c) => ({ ...c, visible: false })),
+            },
+          ],
+        };
+      }
+
+      // 2. Empty canvas
+      if (target.kind === 'empty') {
+        const curTool = settings.activeTool ?? 'pen';
+        const toolEntries: ContextMenuEntry[] = (
+          [
+            { id: 'pen', label: 'Pen', icon: <Pen className="h-4 w-4" /> },
+            { id: 'highlighter', label: 'Highlighter', icon: <Highlighter className="h-4 w-4" /> },
+            { id: 'eraser', label: 'Eraser', icon: <Eraser className="h-4 w-4" /> },
+            { id: 'select', label: 'Select', icon: <MousePointer2 className="h-4 w-4" /> },
+            { id: 'text', label: 'Text', icon: <Type className="h-4 w-4" /> },
+            { id: 'shape', label: 'Shapes', icon: <ShapesIcon className="h-4 w-4" /> },
+            { id: 'hand', label: 'Hand / Pan', icon: <Hand className="h-4 w-4" /> },
+            { id: 'laser', label: 'Laser pointer', icon: <Sparkles className="h-4 w-4" /> },
+          ] as { id: ActiveCanvasTool; label: string; icon: React.ReactNode }[]
+        ).map((t) => ({
+          type: 'action',
+          id: `canvas-tool-${t.id}`,
+          label: t.label,
+          icon: t.icon,
+          role: 'menuitemradio',
+          checked: curTool === t.id,
+          onSelect: () => updateSettings({ activeTool: t.id }),
+        }));
+
+        const paperOptions: { id: PaperPattern; label: string }[] = [
+          { id: 'blank', label: 'Blank' },
+          { id: 'ruled', label: 'Ruled (7.1 mm)' },
+          { id: 'narrow-ruled', label: 'Narrow ruled' },
+          { id: 'wide-ruled', label: 'Wide ruled' },
+          { id: 'grid', label: 'Grid (5 mm)' },
+          { id: 'dotted', label: 'Dotted' },
+          { id: 'engineering', label: 'Engineering graph' },
+        ];
+
+        return {
+          areaId: 'writing-panel',
+          areaTitle: 'Writing panel',
+          subtitle: activePage.title,
+          x: clientX,
+          y: clientY,
+          source,
+          items: [
+            {
+              type: 'action',
+              id: 'canvas-paste',
+              label:
+                clipboardElements.length > 0
+                  ? `Paste (${clipboardElements.length})`
+                  : 'Paste',
+              icon: <ClipboardPaste className="h-4 w-4" />,
+              shortcut: 'Ctrl+V',
+              disabled: isReadOnly || clipboardElements.length === 0,
+              onSelect: () => pasteClipboardAtPoint(pagePoint),
+            },
+            {
+              type: 'action',
+              id: 'canvas-select-all',
+              label: 'Select all on page',
+              icon: <Lasso className="h-4 w-4" />,
+              disabled: activePageElements.length === 0,
+              onSelect: () => {
+                setSelectedIds(activePageElements.map((e) => e.id));
+                if (settings.activeTool !== 'select') {
+                  updateSettings({ activeTool: 'select' });
+                }
+              },
+            },
+            { type: 'separator', id: 'canvas-sep-1' },
+            {
+              type: 'submenu',
+              id: 'canvas-insert-sub',
+              label: 'Insert',
+              icon: <FilePlus2 className="h-4 w-4" />,
+              disabled: isReadOnly,
+              items: [
+                {
+                  type: 'action',
+                  id: 'canvas-ins-text',
+                  label: 'Text box here',
+                  icon: <Type className="h-4 w-4" />,
+                  onSelect: () => handleCreateTextBox(undefined, pagePoint),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-ins-eq',
+                  label: 'Equation…',
+                  onSelect: () => setEquationModalState({ open: true, editing: null }),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-ins-table',
+                  label: 'Table (3×3) here',
+                  icon: <Table2 className="h-4 w-4" />,
+                  onSelect: () =>
+                    handleCreateTextBox(undefined, pagePoint, createTableDocJson(3, 3)),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-ins-bookmark',
+                  label: 'Bookmark here',
+                  onSelect: () =>
+                    addBookmarkAtPageY(
+                      `Bookmark ${activePageElements.filter((e) => e.type === 'bookmark').length + 1}`,
+                      pagePoint.y,
+                    ),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-ins-break',
+                  label: 'Page break here',
+                  onSelect: () => insertPageBreakAtPageY(pagePoint.y),
+                },
+                { type: 'separator', id: 'canvas-ins-sep' },
+                {
+                  type: 'action',
+                  id: 'canvas-ins-file',
+                  label: 'Import file, image, or PDF…',
+                  icon: <Upload className="h-4 w-4" />,
+                  onSelect: () => setImportModalOpen(true),
+                },
+              ],
+            },
+            {
+              type: 'submenu',
+              id: 'canvas-tool-sub',
+              label: 'Tool',
+              icon: <Pen className="h-4 w-4" />,
+              items: toolEntries,
+            },
+            {
+              type: 'submenu',
+              id: 'canvas-paper-sub',
+              label: 'Paper background',
+              disabled: isReadOnly,
+              items: [
+                ...paperOptions.map((opt) => ({
+                  type: 'action' as const,
+                  id: `canvas-paper-${opt.id}`,
+                  label: opt.label,
+                  role: 'menuitemradio' as const,
+                  checked: activePage.paper.pattern === opt.id,
+                  onSelect: () => handlePaperConfigChange({ pattern: opt.id }),
+                })),
+                { type: 'separator' as const, id: 'canvas-paper-sep' },
+                {
+                  type: 'action' as const,
+                  id: 'canvas-templates',
+                  label: 'Templates & colours…',
+                  onSelect: () => setTemplateGalleryOpen(true),
+                },
+              ],
+            },
+            {
+              type: 'submenu',
+              id: 'canvas-instruments-sub',
+              label: 'Instruments',
+              icon: <RulerIcon className="h-4 w-4" />,
+              items: [
+                {
+                  type: 'action',
+                  id: 'canvas-inst-ruler',
+                  label: 'Ruler',
+                  icon: <RulerIcon className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: rulerState.visible,
+                  keepOpen: true,
+                  onSelect: () => setRulerState((r) => ({ ...r, visible: !r.visible })),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-inst-prot',
+                  label: 'Protractor',
+                  role: 'menuitemcheckbox',
+                  checked: protractorState.visible,
+                  keepOpen: true,
+                  onSelect: () =>
+                    setProtractorState((p) => ({ ...p, visible: !p.visible })),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-inst-comp',
+                  label: 'Compass',
+                  icon: <CompassIcon className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: compassState.visible,
+                  keepOpen: true,
+                  onSelect: () => setCompassState((c) => ({ ...c, visible: !c.visible })),
+                },
+              ],
+            },
+            {
+              type: 'submenu',
+              id: 'canvas-zoom-sub',
+              label: `Zoom (${Math.round(activeViewport.zoom * 100)}%)`,
+              icon: <ZoomIn className="h-4 w-4" />,
+              items: [
+                {
+                  type: 'action',
+                  id: 'canvas-zoom-in',
+                  label: 'Zoom in (+15%)',
+                  icon: <ZoomIn className="h-4 w-4" />,
+                  onSelect: () =>
+                    handleViewportChange(activePage.id, {
+                      zoom: Math.min(MAX_ZOOM, Math.round((activeViewport.zoom + 0.15) * 100) / 100),
+                    }),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-zoom-out',
+                  label: 'Zoom out (-15%)',
+                  icon: <ZoomOut className="h-4 w-4" />,
+                  onSelect: () =>
+                    handleViewportChange(activePage.id, {
+                      zoom: Math.max(MIN_ZOOM, Math.round((activeViewport.zoom - 0.15) * 100) / 100),
+                    }),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-zoom-fit',
+                  label: 'Fit page',
+                  icon: <Maximize2 className="h-4 w-4" />,
+                  onSelect: () =>
+                    handleViewportChange(activePage.id, { zoom: fitMetrics.fitPageZoom }),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-zoom-width',
+                  label: 'Fit width',
+                  onSelect: () =>
+                    handleViewportChange(activePage.id, { zoom: fitMetrics.fitWidthZoom }),
+                },
+                {
+                  type: 'action',
+                  id: 'canvas-zoom-100',
+                  label: '100%',
+                  onSelect: () => handleViewportChange(activePage.id, { zoom: 1 }),
+                },
+              ],
+            },
+            { type: 'separator', id: 'canvas-sep-2' },
+            {
+              type: 'action',
+              id: 'canvas-clear-page',
+              label: 'Clear page…',
+              icon: <Trash2 className="h-4 w-4" />,
+              danger: true,
+              disabled: isReadOnly || activePageElements.length === 0,
+              onSelect: () => setClearTargetPage(activePage),
+            },
+          ],
+        };
+      }
+
+      // 3. Selection / object context menus
+      const els = target.elements;
+      if (els.length === 0) return null;
+
+      const copyEls = () => {
+        setClipboardElements(els.map((el) => structuredClone(el)));
+        setSelectedIds(els.map((el) => el.id));
+      };
+      const cutEls = () => {
+        if (isReadOnly) return;
+        setClipboardElements(els.map((el) => structuredClone(el)));
+        handleUpdateElements(els, [], 'Cut');
+        setSelectedIds([]);
+      };
+      const dupEls = () => {
+        if (isReadOnly) return;
+        const maxLayer = activePageElements.reduce((m, el) => Math.max(m, el.layerOrder), 0);
+        const cloned = cloneElementsWithOffset(els, 22, 22, maxLayer);
+        handleCommitElements(cloned, 'Duplicate');
+        setSelectedIds(cloned.map((el) => el.id));
+      };
+      const deleteEls = () => {
+        if (isReadOnly) return;
+        if (editingTextId && els.some((e) => e.id === editingTextId)) {
+          setEditingTextId(null);
+        }
+        handleUpdateElements(els, [], 'Delete');
+        setSelectedIds([]);
+      };
+
+      const orderSubmenu: ContextMenuEntry = {
+        type: 'submenu',
+        id: 'sel-order-sub',
+        label: 'Layer order',
+        disabled: isReadOnly || activePageElements.length < 2,
+        items: [
+          {
+            type: 'action',
+            id: 'sel-order-front',
+            label: 'Bring to front',
+            icon: <ArrowUp className="h-4 w-4" />,
+            onSelect: () => reorderTargetElementsLayer(els, 'front'),
+          },
+          {
+            type: 'action',
+            id: 'sel-order-forward',
+            label: 'Bring forward',
+            onSelect: () => reorderTargetElementsLayer(els, 'forward'),
+          },
+          {
+            type: 'action',
+            id: 'sel-order-backward',
+            label: 'Send backward',
+            onSelect: () => reorderTargetElementsLayer(els, 'backward'),
+          },
+          {
+            type: 'action',
+            id: 'sel-order-back',
+            label: 'Send to back',
+            icon: <ArrowDown className="h-4 w-4" />,
+            onSelect: () => reorderTargetElementsLayer(els, 'back'),
+          },
+        ],
+      };
+
+      const clipboardAndDelete: ContextMenuEntry[] = [
+        {
+          type: 'action',
+          id: 'sel-cut',
+          label: 'Cut',
+          icon: <Scissors className="h-4 w-4" />,
+          shortcut: 'Ctrl+X',
+          disabled: isReadOnly,
+          onSelect: cutEls,
+        },
+        {
+          type: 'action',
+          id: 'sel-copy',
+          label: 'Copy',
+          icon: <Copy className="h-4 w-4" />,
+          shortcut: 'Ctrl+C',
+          onSelect: copyEls,
+        },
+        {
+          type: 'action',
+          id: 'sel-dup',
+          label: 'Duplicate',
+          shortcut: 'Ctrl+D',
+          disabled: isReadOnly,
+          onSelect: dupEls,
+        },
+        orderSubmenu,
+        { type: 'separator', id: 'sel-del-sep' },
+        {
+          type: 'action',
+          id: 'sel-delete',
+          label: 'Delete',
+          icon: <Trash2 className="h-4 w-4" />,
+          shortcut: 'Del',
+          danger: true,
+          disabled: isReadOnly,
+          onSelect: deleteEls,
+        },
+      ];
+
+      if (els.length === 1) {
+        const single = els[0];
+
+        if (single.type === 'text') {
+          const handle = textHandlesRef.current.get(single.id);
+          const ed = handle?.editor ?? null;
+          const inTable = Boolean(ed?.isActive('table'));
+          const textMenu: ContextMenuEntry[] = [
+            {
+              type: 'action',
+              id: 'txt-edit',
+              label: editingTextId === single.id ? 'Focus editor' : 'Edit text',
+              icon: <Pencil className="h-4 w-4" />,
+              disabled: isReadOnly,
+              onSelect: () => {
+                setSelectedIds([single.id]);
+                setEditingTextId(single.id);
+                window.setTimeout(() => {
+                  textHandlesRef.current.get(single.id)?.editor.chain().focus().run();
+                }, 20);
+              },
+            },
+            {
+              type: 'action',
+              id: 'txt-copy-plain',
+              label: 'Copy plain text',
+              icon: <Copy className="h-4 w-4" />,
+              disabled: !single.plainText.trim(),
+              onSelect: () => void copyTextToClipboard(single.plainText),
+            },
+            {
+              type: 'submenu',
+              id: 'txt-format-sub',
+              label: 'Text formatting',
+              icon: <Type className="h-4 w-4" />,
+              disabled: isReadOnly || !ed,
+              items: [
+                {
+                  type: 'action',
+                  id: 'txt-bold',
+                  label: 'Bold',
+                  icon: <Bold className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: Boolean(ed?.isActive('bold')),
+                  onSelect: () => {
+                    ed?.chain().focus().toggleBold().run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-italic',
+                  label: 'Italic',
+                  icon: <Italic className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: Boolean(ed?.isActive('italic')),
+                  onSelect: () => {
+                    ed?.chain().focus().toggleItalic().run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-underline',
+                  label: 'Underline',
+                  icon: <Underline className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: Boolean(ed?.isActive('underline')),
+                  onSelect: () => {
+                    ed?.chain().focus().toggleUnderline().run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-strike',
+                  label: 'Strikethrough',
+                  icon: <Strikethrough className="h-4 w-4" />,
+                  role: 'menuitemcheckbox',
+                  checked: Boolean(ed?.isActive('strike')),
+                  onSelect: () => {
+                    ed?.chain().focus().toggleStrike().run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-clear-fmt',
+                  label: 'Clear formatting',
+                  onSelect: () => {
+                    ed?.chain().focus().unsetAllMarks().clearNodes().run();
+                    handle?.flushPending();
+                  },
+                },
+                { type: 'separator', id: 'txt-align-sep' },
+                {
+                  type: 'action',
+                  id: 'txt-align-left',
+                  label: 'Align left',
+                  icon: <AlignLeft className="h-4 w-4" />,
+                  role: 'menuitemradio',
+                  checked: Boolean(ed?.isActive({ textAlign: 'left' })),
+                  onSelect: () => {
+                    ed?.chain().focus().setTextAlign('left').run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-align-center',
+                  label: 'Align center',
+                  icon: <AlignCenter className="h-4 w-4" />,
+                  role: 'menuitemradio',
+                  checked: Boolean(ed?.isActive({ textAlign: 'center' })),
+                  onSelect: () => {
+                    ed?.chain().focus().setTextAlign('center').run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-align-right',
+                  label: 'Align right',
+                  icon: <AlignRight className="h-4 w-4" />,
+                  role: 'menuitemradio',
+                  checked: Boolean(ed?.isActive({ textAlign: 'right' })),
+                  onSelect: () => {
+                    ed?.chain().focus().setTextAlign('right').run();
+                    handle?.flushPending();
+                  },
+                },
+                {
+                  type: 'action',
+                  id: 'txt-align-justify',
+                  label: 'Justify',
+                  icon: <AlignJustify className="h-4 w-4" />,
+                  role: 'menuitemradio',
+                  checked: Boolean(ed?.isActive({ textAlign: 'justify' })),
+                  onSelect: () => {
+                    ed?.chain().focus().setTextAlign('justify').run();
+                    handle?.flushPending();
+                  },
+                },
+              ],
+            },
+            ...(inTable
+              ? [
+                  {
+                    type: 'submenu' as const,
+                    id: 'txt-table-sub',
+                    label: 'Table rows & columns',
+                    icon: <Table2 className="h-4 w-4" />,
+                    disabled: isReadOnly,
+                    items: [
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-row-before',
+                        label: 'Add row above',
+                        onSelect: () => {
+                          ed?.chain().focus().addRowBefore().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-row-after',
+                        label: 'Add row below',
+                        onSelect: () => {
+                          ed?.chain().focus().addRowAfter().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-row-del',
+                        label: 'Delete row',
+                        onSelect: () => {
+                          ed?.chain().focus().deleteRow().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      { type: 'separator' as const, id: 'tbl-col-sep' },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-col-before',
+                        label: 'Add column left',
+                        onSelect: () => {
+                          ed?.chain().focus().addColumnBefore().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-col-after',
+                        label: 'Add column right',
+                        onSelect: () => {
+                          ed?.chain().focus().addColumnAfter().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-col-del',
+                        label: 'Delete column',
+                        onSelect: () => {
+                          ed?.chain().focus().deleteColumn().run();
+                          handle?.flushPending();
+                        },
+                      },
+                      { type: 'separator' as const, id: 'tbl-del-sep' },
+                      {
+                        type: 'action' as const,
+                        id: 'tbl-delete',
+                        label: 'Delete table',
+                        danger: true,
+                        onSelect: () => {
+                          ed?.chain().focus().deleteTable().run();
+                          handle?.flushPending();
+                        },
+                      },
+                    ],
+                  },
+                ]
+              : []),
+            {
+              type: 'choice-row',
+              id: 'txt-dir-row',
+              label: 'Direction',
+              options: [
+                {
+                  id: 'ltr',
+                  label: 'LTR',
+                  active: single.direction !== 'rtl',
+                  disabled: isReadOnly,
+                  onSelect: () =>
+                    handleUpdateTextBoxStyle(single.id, { direction: 'ltr' }, 'Left-to-right text'),
+                },
+                {
+                  id: 'rtl',
+                  label: 'RTL',
+                  active: single.direction === 'rtl',
+                  disabled: isReadOnly,
+                  onSelect: () =>
+                    handleUpdateTextBoxStyle(single.id, { direction: 'rtl' }, 'Right-to-left text'),
+                },
+              ],
+            },
+            { type: 'separator', id: 'txt-sep-end' },
+            ...clipboardAndDelete,
+          ];
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: 'Text box',
+            x: clientX,
+            y: clientY,
+            source,
+            items: textMenu,
+          };
+        }
+
+        if (single.type === 'image') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: single.title || 'Image',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'img-crop',
+                label: 'Crop…',
+                icon: <Crop className="h-4 w-4" />,
+                disabled: isReadOnly,
+                onSelect: () => setCroppingImage(single),
+              },
+              {
+                type: 'action',
+                id: 'img-rot-90',
+                label: 'Rotate 90°',
+                icon: <RotateCw className="h-4 w-4" />,
+                disabled: isReadOnly,
+                onSelect: () => rotateTargetElements90([single]),
+              },
+              {
+                type: 'action',
+                id: 'img-reset-size',
+                label: 'Reset size',
+                icon: <Maximize2 className="h-4 w-4" />,
+                disabled: isReadOnly,
+                onSelect: () => void resetImageToNaturalSize(single),
+              },
+              {
+                type: 'action',
+                id: 'img-replace',
+                label: 'Replace image…',
+                icon: <Upload className="h-4 w-4" />,
+                disabled: isReadOnly,
+                onSelect: () => {
+                  replaceImageTargetRef.current = single;
+                  replaceImageInputRef.current?.click();
+                },
+              },
+              {
+                type: 'action',
+                id: 'img-open-ref',
+                label: 'Open in Reference Viewer',
+                icon: <BookOpen className="h-4 w-4" />,
+                onSelect: () => {
+                  void getAssetById(single.assetId).then((asset) => {
+                    if (asset) openAssetInReferenceViewer(asset);
+                  });
+                },
+              },
+              {
+                type: 'action',
+                id: 'img-download',
+                label: 'Download image',
+                icon: <Download className="h-4 w-4" />,
+                onSelect: () =>
+                  void downloadElementAsset(single.assetId, single.title || 'image.png'),
+              },
+              { type: 'separator', id: 'img-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'media') {
+          const domMedia = document.querySelector(
+            `[data-object-id="${single.id}"] ${single.mediaKind === 'audio' ? 'audio' : 'video'}`,
+          ) as HTMLMediaElement | null;
+          const isPlaying = Boolean(domMedia && !domMedia.paused);
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: single.title || (single.mediaKind === 'audio' ? 'Audio clip' : 'Video clip'),
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'media-play-pause',
+                label: isPlaying ? 'Pause' : 'Play',
+                icon: isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />,
+                onSelect: () => toggleMediaPlayback(single),
+              },
+              {
+                type: 'action',
+                id: 'media-download',
+                label: 'Download media',
+                icon: <Download className="h-4 w-4" />,
+                onSelect: () =>
+                  void downloadElementAsset(
+                    single.assetId,
+                    single.title || (single.mediaKind === 'audio' ? 'audio.webm' : 'video.webm'),
+                  ),
+              },
+              { type: 'separator', id: 'media-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'equation') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: 'Equation',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'eq-edit',
+                label: 'Edit equation…',
+                icon: <Pencil className="h-4 w-4" />,
+                disabled: isReadOnly,
+                onSelect: () => setEquationModalState({ open: true, editing: single }),
+              },
+              {
+                type: 'action',
+                id: 'eq-copy-latex',
+                label: 'Copy LaTeX',
+                icon: <Copy className="h-4 w-4" />,
+                onSelect: () => void copyTextToClipboard(single.latex),
+              },
+              {
+                type: 'swatch-row',
+                id: 'eq-colour-row',
+                label: 'Colour',
+                keepOpen: true,
+                options: DAY1_PEN_COLOURS.map((c) => ({
+                  id: c.value,
+                  label: c.label,
+                  colour: c.value,
+                  active: single.colour.toLowerCase() === c.value.toLowerCase(),
+                  disabled: isReadOnly,
+                  onSelect: () =>
+                    handleUpdateElements(
+                      [single],
+                      [{ ...single, colour: c.value, updatedAt: Date.now() }],
+                      'Change equation colour',
+                    ),
+                })),
+              },
+              { type: 'separator', id: 'eq-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'attachment') {
+          const isPdf =
+            single.mimeType === 'application/pdf' ||
+            single.fileName.toLowerCase().endsWith('.pdf');
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: single.fileName || 'Attachment',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'att-preview',
+                label: 'Open / Preview',
+                icon: <BookOpen className="h-4 w-4" />,
+                onSelect: () => {
+                  void getAssetById(single.assetId).then((asset) => {
+                    if (asset && getReferenceKindForAsset(asset)) {
+                      openAssetInReferenceViewer(asset);
+                    } else {
+                      setPreviewAttachment(single);
+                    }
+                  });
+                },
+              },
+              ...(isPdf
+                ? [
+                    {
+                      type: 'action' as const,
+                      id: 'att-printout',
+                      label: 'Insert as printout pages',
+                      disabled: isReadOnly,
+                      onSelect: () =>
+                        void handleInsertPdfAsPrintout(
+                          single.assetId,
+                          single.fileName,
+                          single.position,
+                        ),
+                    },
+                  ]
+                : []),
+              {
+                type: 'action',
+                id: 'att-download',
+                label: 'Download file',
+                icon: <Download className="h-4 w-4" />,
+                onSelect: () =>
+                  void downloadElementAsset(single.assetId, single.fileName || 'attachment'),
+              },
+              { type: 'separator', id: 'att-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'printout') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: single.label || 'PDF printout',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'po-open-ref',
+                label: 'Open full PDF in Reference Viewer',
+                icon: <BookOpen className="h-4 w-4" />,
+                onSelect: () => {
+                  void getAssetById(single.assetId).then((asset) => {
+                    if (asset) openAssetInReferenceViewer(asset);
+                  });
+                },
+              },
+              { type: 'separator', id: 'po-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'bookmark') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: single.label || 'Bookmark',
+            x: clientX,
+            y: clientY,
+            source,
+            items: [
+              {
+                type: 'action',
+                id: 'bm-jump',
+                label: 'Jump to bookmark',
+                onSelect: () => handleJumpToBookmark(single),
+              },
+              { type: 'separator', id: 'bm-sep-1' },
+              ...clipboardAndDelete,
+            ],
+          };
+        }
+
+        if (single.type === 'page-break') {
+          return {
+            areaId: 'writing-panel',
+            areaTitle: 'Writing panel',
+            subtitle: 'Page break',
+            x: clientX,
+            y: clientY,
+            source,
+            items: clipboardAndDelete,
+          };
+        }
+      }
+
+      // Ink, shapes, or multi-selection
+      const strokeOrShapeEls = els.filter(
+        (e): e is StrokeElement | ShapeElement => e.type === 'stroke' || e.type === 'shape',
+      );
+      const shapeEls = els.filter((e): e is ShapeElement => e.type === 'shape');
+      const hasAnyGroup = els.some((e) => e.groupId !== null);
+
+      const recolourEls = (colour: string) => {
+        if (isReadOnly || strokeOrShapeEls.length === 0) return;
+        const now = Date.now();
+        const updated = strokeOrShapeEls.map((el) =>
+          el.type === 'stroke'
+            ? { ...el, colour, updatedAt: now }
+            : { ...el, strokeColour: colour, updatedAt: now },
+        );
+        handleUpdateElements(strokeOrShapeEls, updated, 'Change colour');
+      };
+
+      const rewidthEls = (width: number) => {
+        if (isReadOnly || strokeOrShapeEls.length === 0) return;
+        const now = Date.now();
+        const updated = strokeOrShapeEls.map((el) =>
+          el.type === 'stroke'
+            ? { ...el, width, updatedAt: now }
+            : { ...el, strokeWidth: width, updatedAt: now },
+        );
+        handleUpdateElements(strokeOrShapeEls, updated, 'Change thickness');
+      };
+
+      const refillShapes = (fillColour: string) => {
+        if (isReadOnly || shapeEls.length === 0) return;
+        const now = Date.now();
+        const updated = shapeEls.map((el) => ({ ...el, fillColour, updatedAt: now }));
+        handleUpdateElements(shapeEls, updated, 'Change shape fill');
+      };
+
+      const selectionItems: ContextMenuEntry[] = [];
+
+      if (strokeOrShapeEls.length > 0) {
+        const firstColour =
+          strokeOrShapeEls[0].type === 'stroke'
+            ? strokeOrShapeEls[0].colour
+            : strokeOrShapeEls[0].strokeColour;
+        const firstWidth =
+          strokeOrShapeEls[0].type === 'stroke'
+            ? strokeOrShapeEls[0].width
+            : strokeOrShapeEls[0].strokeWidth;
+
+        selectionItems.push(
+          {
+            type: 'swatch-row',
+            id: 'sel-colour-row',
+            label: 'Colour',
+            keepOpen: true,
+            options: DAY1_PEN_COLOURS.map((c) => ({
+              id: c.value,
+              label: c.label,
+              colour: c.value,
+              active: firstColour.toLowerCase() === c.value.toLowerCase(),
+              disabled: isReadOnly,
+              onSelect: () => recolourEls(c.value),
+            })),
+          },
+          {
+            type: 'choice-row',
+            id: 'sel-width-row',
+            label: 'Thickness',
+            keepOpen: true,
+            options: [1.5, 3, 5, 8].map((w) => ({
+              id: `w-${w}`,
+              label: `${w}`,
+              active: Math.abs(firstWidth - w) < 0.6,
+              disabled: isReadOnly,
+              onSelect: () => rewidthEls(w),
+            })),
+          },
+        );
+      }
+
+      if (shapeEls.length > 0) {
+        selectionItems.push({
+          type: 'swatch-row',
+          id: 'sel-fill-row',
+          label: 'Fill',
+          keepOpen: true,
+          options: SHAPE_FILL_COLOURS.slice(0, 7).map((c) => ({
+            id: c.value,
+            label: c.label,
+            colour: c.value,
+            active: shapeEls[0].fillColour.toLowerCase() === c.value.toLowerCase(),
+            disabled: isReadOnly,
+            onSelect: () => refillShapes(c.value),
+          })),
+        });
+      }
+
+      if (selectionItems.length > 0) {
+        selectionItems.push({ type: 'separator', id: 'sel-style-sep' });
+      }
+
+      if (els.length >= 2) {
+        selectionItems.push(
+          {
+            type: 'action',
+            id: 'sel-group',
+            label: 'Group selection',
+            icon: <Group className="h-4 w-4" />,
+            shortcut: 'Ctrl+G',
+            disabled: isReadOnly,
+            onSelect: () => {
+              const gid = crypto.randomUUID();
+              const now = Date.now();
+              const updated = els.map((el) => ({ ...el, groupId: gid, updatedAt: now }));
+              handleUpdateElements(els, updated, 'Group');
+              setSelectedIds(els.map((el) => el.id));
+            },
+          },
+          ...(hasAnyGroup
+            ? [
+                {
+                  type: 'action' as const,
+                  id: 'sel-ungroup',
+                  label: 'Ungroup',
+                  icon: <Ungroup className="h-4 w-4" />,
+                  shortcut: 'Ctrl+Shift+G',
+                  disabled: isReadOnly,
+                  onSelect: () => {
+                    const grouped = els.filter((el) => el.groupId !== null);
+                    if (grouped.length === 0) return;
+                    const now = Date.now();
+                    handleUpdateElements(
+                      grouped,
+                      grouped.map((el) => ({ ...el, groupId: null, updatedAt: now })),
+                      'Ungroup',
+                    );
+                  },
+                },
+              ]
+            : []),
+          {
+            type: 'submenu',
+            id: 'sel-align-sub',
+            label: 'Align items',
+            icon: <AlignLeft className="h-4 w-4" />,
+            disabled: isReadOnly,
+            items: [
+              {
+                type: 'action',
+                id: 'align-left',
+                label: 'Align left',
+                icon: <AlignLeft className="h-4 w-4" />,
+                onSelect: () => alignTargetElements(els, 'left'),
+              },
+              {
+                type: 'action',
+                id: 'align-center',
+                label: 'Align center',
+                icon: <AlignCenter className="h-4 w-4" />,
+                onSelect: () => alignTargetElements(els, 'center'),
+              },
+              {
+                type: 'action',
+                id: 'align-right',
+                label: 'Align right',
+                icon: <AlignRight className="h-4 w-4" />,
+                onSelect: () => alignTargetElements(els, 'right'),
+              },
+              { type: 'separator', id: 'align-sep' },
+              {
+                type: 'action',
+                id: 'align-top',
+                label: 'Align top',
+                onSelect: () => alignTargetElements(els, 'top'),
+              },
+              {
+                type: 'action',
+                id: 'align-middle',
+                label: 'Align middle',
+                onSelect: () => alignTargetElements(els, 'middle'),
+              },
+              {
+                type: 'action',
+                id: 'align-bottom',
+                label: 'Align bottom',
+                onSelect: () => alignTargetElements(els, 'bottom'),
+              },
+            ],
+          },
+        );
+      } else if (hasAnyGroup) {
+        selectionItems.push({
+          type: 'action',
+          id: 'sel-ungroup',
+          label: 'Ungroup',
+          icon: <Ungroup className="h-4 w-4" />,
+          disabled: isReadOnly,
+          onSelect: () => {
+            const now = Date.now();
+            handleUpdateElements(
+              els,
+              els.map((el) => ({ ...el, groupId: null, updatedAt: now })),
+              'Ungroup',
+            );
+          },
+        });
+      }
+
+      selectionItems.push(
+        {
+          type: 'action',
+          id: 'sel-rotate-90',
+          label: 'Rotate 90°',
+          icon: <RotateCw className="h-4 w-4" />,
+          disabled: isReadOnly,
+          onSelect: () => rotateTargetElements90(els),
+        },
+        ...clipboardAndDelete,
+      );
+
+      const singleTypeLabel =
+        els.length > 1
+          ? `${els.length} items selected`
+          : els[0].type === 'stroke'
+            ? els[0].tool === 'highlighter'
+              ? 'Highlight stroke'
+              : 'Ink stroke'
+            : 'Shape';
+
+      return {
+        areaId: 'writing-panel',
+        areaTitle: 'Writing panel',
+        subtitle: singleTypeLabel,
+        x: clientX,
+        y: clientY,
+        source,
+        items: selectionItems,
+      };
+    },
+    [
+      activePage,
+      activePageElements,
+      activeViewport.zoom,
+      addBookmarkAtPageY,
+      alignTargetElements,
+      clipboardElements.length,
+      compassState.radiusCm,
+      compassState.x,
+      compassState.y,
+      downloadElementAsset,
+      editingTextId,
+      fitMetrics.fitPageZoom,
+      fitMetrics.fitWidthZoom,
+      handleCommitElements,
+      handleCommitShape,
+      handleCreateTextBox,
+      handleInsertPdfAsPrintout,
+      handleJumpToBookmark,
+      handlePaperConfigChange,
+      handleUpdateElements,
+      handleUpdateTextBoxStyle,
+      handleViewportChange,
+      insertPageBreakAtPageY,
+      isReadOnly,
+      openAssetInReferenceViewer,
+      pasteClipboardAtPoint,
+      protractorState.angleDeg,
+      protractorState.visible,
+      reorderTargetElementsLayer,
+      resetImageToNaturalSize,
+      rotateTargetElements90,
+      rulerState.angleDeg,
+      rulerState.visible,
+      settings.activeTool,
+      settings.defaultPenColour,
+      settings.shapeStrokeWidth,
+      toggleMediaPlayback,
+      updateSettings,
+    ],
+  );
 
   const menus: { id: ActiveMenu; label: string }[] = [
     { id: 'home', label: 'Home' },
@@ -4209,8 +6021,60 @@ export const InkdeskWorkspace: React.FC = () => {
     setZoomInputDraft(String(Math.round(clamped * 100)));
   };
 
+  if (loading) {
+    return (
+      <div className="flex h-[100dvh] w-full items-center justify-center bg-[var(--ink-desk)] p-4 text-[var(--ink-text)]">
+        <div className="w-full max-w-sm rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 text-sm font-semibold">
+            <span>Opening {APP_NAME} workspace…</span>
+            <span className="tabular-nums text-xs text-[var(--ink-text-muted)]">
+              {loadProgress.percent}%
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Workspace loading progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={loadProgress.percent}
+            className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--ink-surface-muted)]"
+          >
+            <div
+              className="h-full rounded-full bg-[var(--ink-accent)] transition-all duration-150"
+              style={{ width: `${Math.max(5, Math.min(100, loadProgress.percent))}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-[var(--ink-text-muted)]">{loadProgress.stage}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--ink-desk)] p-6 text-[var(--ink-text)]">
+        <div className="max-w-md rounded-xl border border-[var(--ink-danger)]/40 bg-[var(--ink-surface)] p-6 shadow-lg">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-danger)]" />
+            <div>
+              <h1 className="text-base font-semibold">Unable to open {APP_NAME}</h1>
+              <p className="mt-1.5 text-sm text-[var(--ink-text-muted)]">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => void loadFromStorage()}
+                className="mt-4 rounded-lg bg-[var(--ink-accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ink-desk)] text-[var(--ink-text)]">
+    <div className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[var(--ink-desk)] text-[var(--ink-text)]">
       {/* Teaching Mode Header Bar (replaces menus in Fullscreen / Focus Presentation) */}
       {teachingMode && activePage && (
         <TeachingModeBar
@@ -4278,31 +6142,31 @@ export const InkdeskWorkspace: React.FC = () => {
       {/* Top Bar: | name | notebook title | menus | undo redo | save status | */}
       {!teachingMode && (
       <header
-        className={`flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 ${
-          compact ? 'h-10' : 'h-12'
+        className={`relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 ${
+          compact ? 'min-h-10 py-0.5' : 'min-h-12 py-1'
         }`}
       >
         {/* Left: Sidebar toggle + App name + Editable notebook title */}
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           {!settings.sidebarOpen && (
             <button
               type="button"
               onClick={() => updateSettings({ sidebarOpen: true })}
               title="Open sidebar"
               aria-label="Open sidebar"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]"
+              className="ink-touch-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]"
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <BookOpen className="h-4 w-4 text-[var(--ink-accent)]" />
-            <span className="text-base font-bold tracking-tight whitespace-nowrap">
+            <span className="hidden text-base font-bold tracking-tight whitespace-nowrap lg:inline">
               {APP_NAME}
             </span>
           </div>
 
-          <span aria-hidden="true" className="text-[var(--ink-border)]">
+          <span aria-hidden="true" className="hidden text-[var(--ink-border)] lg:inline">
             |
           </span>
 
@@ -4331,7 +6195,7 @@ export const InkdeskWorkspace: React.FC = () => {
                   if (e.key === 'Escape') setEditingNotebookTitle(false);
                 }}
                 aria-label="Notebook title"
-                className="w-40 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-2 py-1 text-sm font-medium focus:outline-none"
+                className="w-32 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-2 py-1 text-sm font-medium sm:w-40"
               />
             ) : (
               <button
@@ -4342,20 +6206,20 @@ export const InkdeskWorkspace: React.FC = () => {
                   setEditingNotebookTitle(true);
                 }}
                 title="Click to rename notebook"
-                className="group flex max-w-[180px] items-center gap-1.5 truncate rounded px-2 py-1 text-sm font-medium text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:cursor-default"
+                className="ink-touch-row group flex max-w-[125px] items-center gap-1 truncate rounded px-1.5 py-1 text-sm font-medium text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:cursor-default sm:max-w-[140px] xl:max-w-[180px]"
               >
                 <span className="truncate">{activeNotebook.title}</span>
                 {!isReadOnly && (
-                  <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
+                  <Pencil className="hidden h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60 sm:block" />
                 )}
               </button>
             )
           )}
         </div>
 
-        {/* Center: Working menus + Canvas / Reference Viewer switch */}
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-          <nav aria-label="Workspace menus" className="flex items-center gap-1">
+        {/* Center (tablet & desktop >= 640px): Working menus + Canvas / Reference Viewer switch + quick actions */}
+        <div className="hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-1.5 sm:flex xl:flex-nowrap xl:gap-2">
+          <nav aria-label="Workspace menus" className="flex flex-wrap items-center gap-0.5 xl:gap-1">
             {menus.map((m) => {
               const isActive = activeMenu === m.id && ribbonVisible;
               return (
@@ -4366,7 +6230,7 @@ export const InkdeskWorkspace: React.FC = () => {
                     setActiveMenu(m.id);
                     if (!ribbonVisible) updateSettings({ ribbonVisible: true });
                   }}
-                  className={`whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors lg:text-sm xl:px-2.5 ${
                     isActive
                       ? 'bg-[var(--ink-accent)] text-white'
                       : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
@@ -4391,7 +6255,7 @@ export const InkdeskWorkspace: React.FC = () => {
                   id: 'reference',
                   label:
                     (settings.referenceTabs?.length ?? 0) > 0
-                      ? `Reference (${settings.referenceTabs?.length})`
+                      ? `Ref (${settings.referenceTabs?.length})`
                       : 'Reference',
                 },
               ] as const
@@ -4414,7 +6278,7 @@ export const InkdeskWorkspace: React.FC = () => {
                     })
                   }
                   aria-pressed={active}
-                  className={`whitespace-nowrap rounded px-2.5 py-1 font-semibold transition-colors ${
+                  className={`whitespace-nowrap rounded px-2 py-1 font-semibold transition-colors xl:px-2.5 ${
                     active
                       ? 'bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
                       : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
@@ -4430,35 +6294,40 @@ export const InkdeskWorkspace: React.FC = () => {
             type="button"
             onClick={() => setLessonsModalOpen(true)}
             title="Save or reopen combined Reference + Layout + Board lessons"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+            aria-label={`Lessons${lessons.length > 0 ? ` (${lessons.length})` : ''}`}
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
           >
             <BookOpen className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span>Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}</span>
+            <span className="hidden 2xl:inline">
+              Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })}
             aria-pressed={floatingToolbarConfig.visible}
+            aria-label="Show or hide floating toolbar"
             title="Show or hide floating toolbar (F)"
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium ${
+            className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium xl:inline-flex ${
               floatingToolbarConfig.visible
                 ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
                 : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
             }`}
           >
             <Wrench className="h-3.5 w-3.5" />
-            <span>Toolbar</span>
+            <span className="hidden 2xl:inline">Toolbar</span>
           </button>
 
           <button
             type="button"
             onClick={() => void enterTeachingMode()}
+            aria-label="Enter Teaching Mode & Full Screen"
             title="Enter Teaching Mode & Full Screen (Esc to exit)"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
           >
             <Presentation className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span>Teach</span>
+            <span className="hidden 2xl:inline">Teach</span>
           </button>
 
           {screenRecordingSupported && (
@@ -4466,62 +6335,70 @@ export const InkdeskWorkspace: React.FC = () => {
               type="button"
               onClick={() => setScreenRecorderOpen((o) => !o)}
               aria-pressed={screenRecorderOpen}
+              aria-label="Record screen with microphone audio"
               title="Record screen with microphone audio"
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium ${
+              className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium xl:inline-flex ${
                 screenRecorderOpen
                   ? 'border-[#C22F2F] bg-red-50 text-[#C22F2F] dark:bg-red-950/50 dark:text-red-200'
                   : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
               }`}
             >
               <Video className="h-3.5 w-3.5 text-[#C22F2F]" />
-              <span>Record</span>
+              <span className="hidden 2xl:inline">Record</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
+            aria-label="Export page, section, notebook backup, or print"
             title="Export page, section, notebook backup (.inkdesk), or print"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
           >
             <Download className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span>Export</span>
+            <span className="hidden 2xl:inline">Export</span>
           </button>
 
           <button
             type="button"
             disabled={isReadOnly}
             onClick={() => setImportModalOpen(true)}
+            aria-label="Import backup or document"
             title="Import .inkdesk backup, PDF, image, Word, Excel, PowerPoint, audio or video"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40"
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40 xl:inline-flex"
           >
             <Upload className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span>Import</span>
+            <span className="hidden 2xl:inline">Import</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSettingsModalState({ open: true, tab: 'appearance' })}
+            aria-label="Open Inkdesk settings and keyboard shortcuts"
             title="Open Inkdesk settings & keyboard shortcuts"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
           >
             {settings.displayName?.trim() ? (
               <>
                 <User className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-                <span className="max-w-[96px] truncate">{settings.displayName.trim()}</span>
+                <span className="hidden max-w-[96px] truncate 2xl:inline">
+                  {settings.displayName.trim()}
+                </span>
               </>
             ) : (
               <>
                 <SettingsIcon className="h-3.5 w-3.5 text-[var(--ink-text-muted)]" />
-                <span>Settings</span>
+                <span className="hidden 2xl:inline">Settings</span>
               </>
             )}
           </button>
+
+          <PWAInstallButton variant="header" />
         </div>
 
-        {/* Right: Undo / Redo + Save status */}
-        <div className="flex shrink-0 items-center gap-2">
-          <div className="flex items-center gap-0.5 border-r border-[var(--ink-border)] pr-2">
+        {/* Right: Undo / Redo + Save status + Compact Actions menu (< xl) */}
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          <div className="flex items-center gap-0.5 sm:border-r sm:border-[var(--ink-border)] sm:pr-2">
             <button
               type="button"
               onClick={handleEffectiveUndo}
@@ -4534,7 +6411,7 @@ export const InkdeskWorkspace: React.FC = () => {
                     : 'Undo (Ctrl+Z)'
               }
               aria-label="Undo"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
+              className="ink-touch-btn flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
             >
               <Undo2 className="h-4 w-4" />
             </button>
@@ -4550,20 +6427,20 @@ export const InkdeskWorkspace: React.FC = () => {
                     : 'Redo (Ctrl+Y)'
               }
               aria-label="Redo"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
+              className="ink-touch-btn flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface-muted)] disabled:opacity-35"
             >
               <Redo2 className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 text-xs whitespace-nowrap">
+          <div className="hidden items-center gap-1.5 text-xs whitespace-nowrap sm:flex">
             {saveStatus.kind === 'saving' && (
               <span className="text-[var(--ink-text-muted)]">Saving…</span>
             )}
             {saveStatus.kind === 'saved' && (
               <span className="inline-flex items-center gap-1 text-[var(--ink-text-muted)]">
                 <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Saved</span>
+                <span className="hidden md:inline">Saved</span>
               </span>
             )}
             {saveStatus.kind === 'readonly' && (
@@ -4580,11 +6457,202 @@ export const InkdeskWorkspace: React.FC = () => {
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-[var(--ink-danger)] hover:bg-[var(--ink-danger)]/10"
               >
                 <AlertCircle className="h-3.5 w-3.5" />
-                <span>Not saved (retry)</span>
+                <span>Retry</span>
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((o) => !o)}
+            aria-expanded={mobileMenuOpen}
+            aria-label="Workspace tools and menus"
+            title="Menus, split view, lessons, export, import & settings"
+            className="ink-touch-btn flex h-8 w-8 items-center justify-center rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
         </div>
+
+        {/* Mobile / Tablet Compact Overflow Drawer (< xl) */}
+        {mobileMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-black/25 xl:hidden"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              role="dialog"
+              aria-label="Workspace menu and actions"
+              className="fixed top-12 right-2 left-2 z-50 max-h-[80dvh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-xl sm:left-auto sm:w-80 xl:hidden"
+            >
+              <div className="mb-2 flex items-center justify-between border-b border-[var(--ink-border)] pb-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-text-muted)]">
+                  Workspace menu
+                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[var(--ink-text-muted)]">{saveStatus.message}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-label="Close workspace menu"
+                    className="ink-touch-btn flex items-center justify-center rounded-md p-1 text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Menus on small phone viewports */}
+              <div className="mb-3 sm:hidden">
+                <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-text-muted)]">
+                  Ribbon menu
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {menus.map((m) => {
+                    const isActive = activeMenu === m.id && ribbonVisible;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveMenu(m.id);
+                          if (!ribbonVisible) updateSettings({ ribbonVisible: true });
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`ink-touch-row rounded-lg border px-2 py-1.5 text-xs font-medium ${
+                          isActive
+                            ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)] text-white'
+                            : 'border-[var(--ink-border)] bg-[var(--ink-surface-muted)] text-[var(--ink-text)]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* View mode on phones */}
+              <div className="mb-3 sm:hidden">
+                <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-text-muted)]">
+                  View panel
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['board', 'split', 'reference'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        updateSplitLayout({
+                          viewMode: mode,
+                          collapsedPane: 'none',
+                          activePane: mode === 'reference' ? 'reference' : 'board',
+                        });
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`ink-touch-row rounded-lg border px-2 py-1.5 text-xs font-semibold capitalize ${
+                        splitLayout.viewMode === mode
+                          ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                          : 'border-[var(--ink-border)] bg-[var(--ink-surface-muted)] text-[var(--ink-text)]'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-text-muted)]">
+                Workspace actions
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLessonsModalOpen(true);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                >
+                  <BookOpen className="h-4 w-4 text-[var(--ink-accent)]" />
+                  <span>Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateFloatingToolbar({ visible: !floatingToolbarConfig.visible });
+                    setMobileMenuOpen(false);
+                  }}
+                  className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                >
+                  <Wrench className="h-4 w-4" />
+                  <span>{floatingToolbarConfig.visible ? 'Hide toolbar' : 'Show toolbar'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    void enterTeachingMode();
+                  }}
+                  className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                >
+                  <Presentation className="h-4 w-4 text-[var(--ink-accent)]" />
+                  <span>Teaching mode</span>
+                </button>
+                {screenRecordingSupported && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScreenRecorderOpen((o) => !o);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                  >
+                    <Video className="h-4 w-4 text-[#C22F2F]" />
+                    <span>Record screen</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportModalState({ open: true, scope: 'page', format: 'pdf' });
+                    setMobileMenuOpen(false);
+                  }}
+                  className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                >
+                  <Download className="h-4 w-4 text-[var(--ink-accent)]" />
+                  <span>Export / Print</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() => {
+                    setImportModalOpen(true);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="ink-touch-row flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40"
+                >
+                  <Upload className="h-4 w-4 text-[var(--ink-accent)]" />
+                  <span>Import…</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsModalState({ open: true, tab: 'appearance' });
+                    setMobileMenuOpen(false);
+                  }}
+                  className="ink-touch-row col-span-2 flex items-center gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+                >
+                  <SettingsIcon className="h-4 w-4 text-[var(--ink-text-muted)]" />
+                  <span>Settings & Keyboard shortcuts</span>
+                </button>
+                <PWAInstallButton variant="menu" onActionTaken={() => setMobileMenuOpen(false)} />
+              </div>
+            </div>
+          </>
+        )}
       </header>
       )}
 
@@ -6750,8 +8818,15 @@ export const InkdeskWorkspace: React.FC = () => {
                 activeTabId={settings.activeReferenceTabId ?? null}
                 isReadOnly={isReadOnly}
                 restoreKey={lessonRestoreNonce}
+                toolsCollapsed={Boolean(splitLayout.referenceToolsCollapsed)}
+                visibleGroups={
+                  splitLayout.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups()
+                }
+                pageLayout={splitLayout.referencePageLayout ?? 'continuous'}
                 onSelectTab={(tabId) => updateSettings({ activeReferenceTabId: tabId })}
                 onCloseTab={handleCloseReferenceTab}
+                onCloseOtherTabs={handleCloseOtherReferenceTabs}
+                onReorderTab={handleReorderReferenceTab}
                 onOpenUploadedFiles={(files) => void handleOpenFilesInReferenceViewer(files)}
                 onOpenAssetAsTab={(asset) => openAssetInReferenceViewer(asset)}
                 onInsertWordText={(plainText) => {
@@ -6765,6 +8840,13 @@ export const InkdeskWorkspace: React.FC = () => {
                 onInsertExcelCells={handleInsertExcelSelectionAsTable}
                 onInsertImageToCanvas={(asset) => void handleInsertImageAssetToCanvas(asset)}
                 onRegisterUndoBridge={setPdfUndoBridge}
+                onToggleToolsCollapsed={() =>
+                  updateSplitLayout({
+                    referenceToolsCollapsed: !splitLayout.referenceToolsCollapsed,
+                  })
+                }
+                onToggleGroup={handleToggleReferenceGroup}
+                onChangePageLayout={handleChangeReferencePageLayout}
                 onCloseViewer={
                   splitLayout.viewMode === 'reference'
                     ? () => updateSplitLayout({ viewMode: 'board', activePane: 'board' })
@@ -6807,6 +8889,10 @@ export const InkdeskWorkspace: React.FC = () => {
                     fingerAction={settings.fingerAction ?? 'draw'}
                     penOnlyMode={settings.penOnlyMode ?? false}
                     viewport={activeViewport}
+                    autoFitInitial={
+                      viewports[activePage.id]?.zoom === undefined &&
+                      (settings.workspaceDefaults?.defaultZoom ?? 1) === 1
+                    }
                     isReadOnly={isReadOnly}
                     onSelectIds={setSelectedIds}
                     onRulerChange={setRulerState}
@@ -6853,6 +8939,7 @@ export const InkdeskWorkspace: React.FC = () => {
                     }
                     onDropFiles={(files, pt) => void handleIngestFiles(files, pt)}
                     onPenActivityChange={setIsPenDown}
+                    onResolveContextMenu={handleResolveCanvasContextMenu}
                   />
                   <PageTabsBar
                     pages={activePages}
@@ -6903,20 +8990,22 @@ export const InkdeskWorkspace: React.FC = () => {
 
       {/* Bottom Status Bar */}
       {!teachingMode && statusBarVisible && activePage && (
-        <footer className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 text-[11px] text-[var(--ink-text-muted)]">
-          <div className="flex min-w-0 items-center gap-3 truncate">
+        <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 text-[11px] text-[var(--ink-text-muted)]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3 truncate">
             <span className="font-medium text-[var(--ink-text)] truncate">
               {activeNotebook?.title} / {activeSection?.title} / {activePage.title}
             </span>
-            <span>
+            <span className="hidden sm:inline shrink-0">
               {activePage.size === 'infinite'
                 ? 'Infinite'
                 : `${activePage.size === 'custom' ? 'Custom' : activePage.size} ${activePage.orientation}`}
             </span>
-            <span>Template: {getTemplateById(activePage.template).name}</span>
+            <span className="hidden md:inline shrink-0">
+              Template: {getTemplateById(activePage.template).name}
+            </span>
           </div>
-          <div className="flex shrink-0 items-center gap-3 tabular-nums">
-            <span>{activePageElements.length} items</span>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3 tabular-nums">
+            <span className="hidden sm:inline">{activePageElements.length} items</span>
             {selectedIds.length > 0 && <span>{selectedIds.length} selected</span>}
             <span>{activeZoomPercent}%</span>
           </div>
@@ -7317,6 +9406,93 @@ export const InkdeskWorkspace: React.FC = () => {
         </div>
       )}
 
+      {/* Hidden file picker for Replace Image context menu item */}
+      <input
+        ref={replaceImageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        aria-hidden="true"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handleReplaceImageFileSelected(f);
+        }}
+      />
+
+      {/* Inline exact angle / radius dialog for Ruler, Protractor & Compass */}
+      {instrumentValueModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set instrument value"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const num = parseFloat(instrumentValueModal.value);
+              if (Number.isFinite(num)) {
+                if (instrumentValueModal.kind === 'ruler-angle') {
+                  const norm = (((num % 360) + 360) % 360);
+                  const signed = Math.round((norm > 180 ? norm - 360 : norm) * 10) / 10;
+                  setRulerState((r) => ({ ...r, angleDeg: signed }));
+                } else if (instrumentValueModal.kind === 'protractor-angle') {
+                  const norm = (((num % 360) + 360) % 360);
+                  const signed = Math.round((norm > 180 ? norm - 360 : norm) * 10) / 10;
+                  setProtractorState((p) => ({ ...p, angleDeg: signed }));
+                } else if (instrumentValueModal.kind === 'compass-radius') {
+                  const clamped = Math.max(0.5, Math.min(20, Math.round(num * 10) / 10));
+                  setCompassState((c) => ({ ...c, radiusCm: clamped }));
+                }
+              }
+              setInstrumentValueModal(null);
+            }}
+            className="w-full max-w-xs rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-5 shadow-2xl"
+          >
+            <h3 className="text-sm font-semibold text-[var(--ink-text)]">
+              {instrumentValueModal.kind === 'ruler-angle'
+                ? 'Set ruler angle (°)'
+                : instrumentValueModal.kind === 'protractor-angle'
+                  ? 'Set protractor angle (°)'
+                  : 'Set compass radius (cm)'}
+            </h3>
+            <p className="mt-1 text-xs text-[var(--ink-text-muted)]">
+              {instrumentValueModal.kind === 'compass-radius'
+                ? 'Enter a radius between 0.5 and 20 cm.'
+                : 'Enter an angle in degrees (0° is horizontal).'}
+            </p>
+            <input
+              type="number"
+              step={0.1}
+              min={instrumentValueModal.kind === 'compass-radius' ? 0.5 : -360}
+              max={instrumentValueModal.kind === 'compass-radius' ? 20 : 360}
+              autoFocus
+              value={instrumentValueModal.value}
+              onChange={(e) =>
+                setInstrumentValueModal((m) => (m ? { ...m, value: e.target.value } : null))
+              }
+              className="mt-3 w-full rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-2)] px-3 py-2 text-sm text-[var(--ink-text)] focus:border-[var(--ink-accent)] focus:outline-none"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setInstrumentValueModal(null)}
+                className="rounded-lg border border-[var(--ink-border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ink-surface-2)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[var(--ink-accent)] px-4 py-1.5 text-xs font-semibold text-white"
+              >
+                Apply
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Day 9: Floating Toolbar (active-panel aware, 4-side dockable, Key F) */}
       {activePage && (
         <FloatingToolbar
@@ -7458,6 +9634,7 @@ export const InkdeskWorkspace: React.FC = () => {
           </button>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 };

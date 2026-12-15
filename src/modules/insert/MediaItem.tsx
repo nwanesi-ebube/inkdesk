@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Download, Film, GripHorizontal, Mic, Trash2 } from 'lucide-react';
 import type { ActiveCanvasTool, MediaElement, Point2D } from '../../types/inkdesk';
 import { formatBytes, triggerBlobDownload, useAssetResource } from '../storage/assetManager';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface MediaItemProps {
   element: MediaElement;
@@ -49,6 +50,7 @@ export const MediaItem: React.FC<MediaItemProps> = ({
   const isInteractive = activeTool === 'select' || activeTool === 'text';
 
   const startDrag = (e: React.PointerEvent, kind: 'move' | 'resize-se') => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -120,6 +122,7 @@ export const MediaItem: React.FC<MediaItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);
@@ -204,7 +207,10 @@ export const MediaItem: React.FC<MediaItemProps> = ({
 
       {/* Player body */}
       <div
-        onPointerDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          if (isSecondaryOrBarrelPointerDown(e)) return;
+          e.stopPropagation();
+        }}
         className="flex flex-1 items-center justify-center overflow-hidden bg-black/5 p-2"
       >
         {loading && (

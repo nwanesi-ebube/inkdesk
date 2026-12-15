@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import katex from 'katex';
 import { GripHorizontal, Pencil, Trash2 } from 'lucide-react';
 import type { ActiveCanvasTool, EquationElement, Point2D } from '../../types/inkdesk';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface EquationItemProps {
   element: EquationElement;
@@ -70,6 +71,7 @@ export const EquationItem: React.FC<EquationItemProps> = ({
   const isInteractive = activeTool === 'select' || activeTool === 'text';
 
   const startDrag = (e: React.PointerEvent, kind: 'move' | 'resize-se') => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -146,6 +148,7 @@ export const EquationItem: React.FC<EquationItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);

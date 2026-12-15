@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   AlertCircle,
@@ -10,8 +17,13 @@ import {
   ChevronRight,
   ChevronUp,
   Circle,
+  Copy,
   Download,
   Eraser,
+  Eye,
+  EyeOff,
+  FilePlus,
+  FileX,
   Highlighter,
   Lasso,
   Maximize2,
@@ -35,7 +47,20 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { PdfAnnotation, PdfDocument } from '../../types/inkdesk';
+import type {
+  PdfAnnotation,
+  PdfDocument,
+  ReferencePageLayout,
+  ReferenceTab,
+  ReferenceVisibleGroups,
+} from '../../types/inkdesk';
+import {
+  isNativeEditableContextTarget,
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuInputSource,
+} from '../contextMenu';
+import { copyTextToClipboard } from '../text/textHelpers';
 import { triggerBlobDownload, useAssetResource } from '../storage/assetManager';
 import {
   openPdfDocument,
@@ -49,11 +74,16 @@ import {
   persistAnnotationDelete,
   persistAnnotationUpsert,
   ReplacePdfAnnotationsCommand,
+  translatePdfAnnotation,
   type PdfCommentReply,
   type PdfShapeKind,
 } from './pdfAnnotations';
 import { exportAnnotatedPdf } from './pdfExport';
-import { PdfPageSlot, type PdfViewerTool } from './PdfPageSlot';
+import {
+  PdfPageSlot,
+  type PdfPageContextMenuPayload,
+  type PdfViewerTool,
+} from './PdfPageSlot';
 import { PdfThumbnailTile } from './PdfThumbnailTile';
 
 export interface PdfUndoBridge {
@@ -81,11 +111,31 @@ export interface PdfUndoBridge {
 const sharedPdfUndoManager = new PdfUndoManager();
 const pdfScrollTopCache = new Map<string, number>();
 
+const DEFAULT_REF_GROUPS: ReferenceVisibleGroups = {
+  fileTabs: true,
+  pageBar: true,
+  annotationTools: true,
+  searchBar: false,
+  thumbnails: true,
+};
+
 interface PdfDocumentViewerProps {
   assetId: string;
   fileName: string;
   isReadOnly: boolean;
   restoreKey?: number;
+  tabs?: ReferenceTab[];
+  activeTabId?: string | null;
+  toolsCollapsed?: boolean;
+  visibleGroups?: ReferenceVisibleGroups;
+  pageLayout?: ReferencePageLayout;
+  peekingTools?: boolean;
+  onSelectTab?: (tabId: string) => void;
+  onOpenFilePicker?: () => void;
+  onCloseActiveTab?: () => void;
+  onToggleToolsCollapsed?: () => void;
+  onToggleGroup?: (group: keyof ReferenceVisibleGroups) => void;
+  onChangePageLayout?: (layout: ReferencePageLayout) => void;
   onRegisterUndoBridge?: (bridge: PdfUndoBridge | null) => void;
 }
 
@@ -100,13 +150,40 @@ const PDF_TOOL_COLOURS = [
   '#0F766E',
 ];
 
+const PDF_TOOL_LABELS: Record<PdfViewerTool, string> = {
+  'select-text': 'Select text',
+  'highlight-text': 'Highlight text',
+  'underline-text': 'Underline text',
+  'strikethrough-text': 'Strike through',
+  'freehand-highlighter': 'Freehand highlighter',
+  pen: 'Pen',
+  shape: 'Shape',
+  lasso: 'Lasso',
+  eraser: 'Eraser',
+  'sticky-note': 'Sticky note',
+  comment: 'Comment',
+};
+
 export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
   assetId,
   fileName,
   isReadOnly,
   restoreKey = 0,
+  tabs = [],
+  activeTabId = null,
+  toolsCollapsed = false,
+  visibleGroups = DEFAULT_REF_GROUPS,
+  pageLayout = 'continuous',
+  peekingTools = false,
+  onSelectTab,
+  onOpenFilePicker,
+  onCloseActiveTab,
+  onToggleToolsCollapsed,
+  onToggleGroup,
+  onChangePageLayout,
   onRegisterUndoBridge,
 }) => {
+  const { openMenu, registerArea } = useContextMenu();
   const { asset, loading: assetLoading, missing } = useAssetResource(assetId);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -120,8 +197,24 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
   const [zoom, setZoom] = useState(1);
   const [zoomDraft, setZoomDraft] = useState('100');
   const [viewerRotation, setViewerRotation] = useState(0); // 0 | 90 | 180 | 270
-  const [thumbnailsOpen, setThumbnailsOpen] = useState(true);
+  const [pageRotations, setPageRotations] = useState<Record<number, number>>({});
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
+
+  // Promptless inline dialogs for Go to page and Custom zoom %
+  const [inlinePrompt, setInlinePrompt] = useState<
+    | { kind: 'goto-page'; value: string }
+    | { kind: 'custom-zoom'; value: string }
+    | null
+  >(null);
+
+  // Auto-fading Page X / Y pill while pageBar / tools are hidden
+  const [pageHudVisible, setPageHudVisible] = useState(false);
+  const pageHudTimerRef = useRef<number | null>(null);
+
+  // Reading-line preservation across toolbar collapse/expand
+  const lastScrollerTopRef = useRef<number | null>(null);
+  const lastLayoutSigRef = useRef<string>('');
 
   // Page sizes map (pageNumber -> unrotated PDF width/height at scale 1 with intrinsic page.rotate)
   const [baseSizes, setBaseSizes] = useState<Record<number, { width: number; height: number }>>({});
@@ -159,13 +252,29 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
   const [pageTextMap, setPageTextMap] = useState<Record<number, boolean>>({});
 
   // Incremental search
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchMatches, setSearchMatches] = useState<{ pageNumber: number; count: number }[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchRunIdRef = useRef(0);
+
+  // Derived toolbar visibility (normal vs peek overlay)
+  const searchOpen = localSearchOpen || (!toolsCollapsed && visibleGroups.searchBar);
+  const setSearchOpen = useCallback(
+    (updater: boolean | ((prev: boolean) => boolean)) => {
+      setLocalSearchOpen((prev) => {
+        const cur = prev || (!toolsCollapsed && visibleGroups.searchBar);
+        const next = typeof updater === 'function' ? updater(cur) : updater;
+        if (!next && !toolsCollapsed && visibleGroups.searchBar && onToggleGroup) {
+          onToggleGroup('searchBar');
+        }
+        return next;
+      });
+    },
+    [onToggleGroup, toolsCollapsed, visibleGroups.searchBar],
+  );
+  const thumbnailsOpen = !toolsCollapsed && visibleGroups.thumbnails;
 
   // Export state
   const [exporting, setExporting] = useState(false);
@@ -226,10 +335,12 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
 
         const initialZoom = record.viewerZoom ?? 1;
         const initialRot = record.viewerRotation ?? 0;
+        const initialPageRotations = record.pageRotations ?? {};
         const initialPage = Math.max(1, Math.min(proxy.numPages, record.lastPage ?? 1));
         setZoom(initialZoom);
         setZoomDraft(String(Math.round(initialZoom * 100)));
         setViewerRotation(initialRot);
+        setPageRotations(initialPageRotations);
         setCurrentPage(initialPage);
         setPageJumpDraft(String(initialPage));
         setVisibleRange({
@@ -272,18 +383,64 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     };
   }, [asset, assetId, assetLoading, fileName, missing, restoreKey]);
 
-  // Persist viewerRotation, viewerZoom, lastPage onto PdfDocument (debounced)
+  // Persist viewerRotation, pageRotations, viewerZoom, lastPage onto PdfDocument (debounced)
   useEffect(() => {
     if (!pdfRecord) return;
     const timer = window.setTimeout(() => {
       void updatePdfDocumentViewState(pdfRecord.id, {
         viewerRotation,
+        pageRotations,
         viewerZoom: zoom,
         lastPage: currentPage,
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [currentPage, pdfRecord, viewerRotation, zoom]);
+  }, [currentPage, pageRotations, pdfRecord, viewerRotation, zoom]);
+
+  // Show auto-fading page X / Y pill whenever currentPage changes while pageBar is hidden
+  const isPageBarVisibleNow = !toolsCollapsed && visibleGroups.pageBar;
+  useEffect(() => {
+    if (isPageBarVisibleNow || numPages <= 0) {
+      setPageHudVisible(false);
+      return;
+    }
+    setPageHudVisible(true);
+    if (pageHudTimerRef.current !== null) {
+      window.clearTimeout(pageHudTimerRef.current);
+    }
+    pageHudTimerRef.current = window.setTimeout(() => {
+      setPageHudVisible(false);
+      pageHudTimerRef.current = null;
+    }, 1700);
+    return () => {
+      if (pageHudTimerRef.current !== null) {
+        window.clearTimeout(pageHudTimerRef.current);
+        pageHudTimerRef.current = null;
+      }
+    };
+  }, [currentPage, isPageBarVisibleNow, numPages]);
+
+  // Preserve exact reading line on screen when Reference toolbars collapse/expand (never adjust zoom)
+  const layoutSig = `${toolsCollapsed}|${visibleGroups.fileTabs}|${visibleGroups.pageBar}|${visibleGroups.annotationTools}|${searchOpen}`;
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const nextTop = scroller.getBoundingClientRect().top;
+    const prevTop = lastScrollerTopRef.current;
+    if (
+      prevTop !== null &&
+      lastLayoutSigRef.current !== '' &&
+      lastLayoutSigRef.current !== layoutSig &&
+      Math.abs(nextTop - prevTop) > 0.5
+    ) {
+      const delta = nextTop - prevTop;
+      if (scroller.scrollTop > 0) {
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      }
+    }
+    lastLayoutSigRef.current = layoutSig;
+    lastScrollerTopRef.current = scroller.getBoundingClientRect().top;
+  });
 
   const registerPageElement = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -313,13 +470,22 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     if (!scroller || numPages === 0) return;
     if (scroller.clientWidth < 16 || scroller.clientHeight < 16) return;
 
+    if (pageLayout === 'single') {
+      pdfScrollTopCache.set(assetId, scroller.scrollTop);
+      setVisibleRange((prev) =>
+        prev.start === currentPage && prev.end === currentPage
+          ? prev
+          : { start: currentPage, end: currentPage },
+      );
+      return;
+    }
+
     const scrollTop = scroller.scrollTop;
     pdfScrollTopCache.set(assetId, scrollTop);
     const viewH = scroller.clientHeight || 600;
     const scrollBottom = scrollTop + viewH;
     const midY = scrollTop + viewH * 0.35;
     const gap = 16;
-    const rotated = viewerRotation % 180 !== 0;
 
     let y = 16; // top padding
     let start = numPages;
@@ -329,6 +495,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
 
     for (let p = 1; p <= numPages; p++) {
       const raw = baseSizes[p] ?? defaultPageSize;
+      const rotated = (viewerRotation + (pageRotations[p] ?? 0)) % 180 !== 0;
       const h = Math.round((rotated ? raw.width : raw.height) * zoom);
       const top = y;
       const bottom = y + h;
@@ -359,7 +526,17 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
       if (prev !== bestPage) setPageJumpDraft(String(bestPage));
       return bestPage;
     });
-  }, [assetId, baseSizes, defaultPageSize, numPages, viewerRotation, zoom]);
+  }, [
+    assetId,
+    baseSizes,
+    currentPage,
+    defaultPageSize,
+    numPages,
+    pageLayout,
+    pageRotations,
+    viewerRotation,
+    zoom,
+  ]);
 
   useEffect(() => {
     const scroller = scrollContainerRef.current;
@@ -405,28 +582,43 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
       const clamped = Math.max(1, Math.min(numPages, Math.round(target)));
       setCurrentPage(clamped);
       setPageJumpDraft(String(clamped));
+
+      const scroller = scrollContainerRef.current;
+      if (pageLayout === 'single') {
+        setVisibleRange({ start: clamped, end: clamped });
+        if (scroller) scroller.scrollTop = 0;
+        return;
+      }
+
       setVisibleRange({
         start: Math.max(1, clamped - 1),
         end: Math.min(numPages, clamped + 2),
       });
 
-      const scroller = scrollContainerRef.current;
       if (!scroller) return;
       const el = pageElementsRef.current.get(clamped);
       if (el) {
         scroller.scrollTop = Math.max(0, el.offsetTop - 16);
       } else {
         // Compute deterministic offset from page sizes
-        const rotated = viewerRotation % 180 !== 0;
         let offset = 16;
         for (let p = 1; p < clamped; p++) {
           const raw = baseSizes[p] ?? defaultPageSize;
+          const rotated = (viewerRotation + (pageRotations[p] ?? 0)) % 180 !== 0;
           offset += Math.round((rotated ? raw.width : raw.height) * zoom) + 16;
         }
         scroller.scrollTop = Math.max(0, offset - 16);
       }
     },
-    [baseSizes, defaultPageSize, numPages, viewerRotation, zoom],
+    [
+      baseSizes,
+      defaultPageSize,
+      numPages,
+      pageLayout,
+      pageRotations,
+      viewerRotation,
+      zoom,
+    ],
   );
 
   const applyZoom = useCallback((nextZoom: number) => {
@@ -439,23 +631,30 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     const scroller = scrollContainerRef.current;
     if (!scroller) return;
     const raw = baseSizes[currentPage] ?? defaultPageSize;
-    const rotated = viewerRotation % 180 !== 0;
+    const rotated = (viewerRotation + (pageRotations[currentPage] ?? 0)) % 180 !== 0;
     const baseW = rotated ? raw.height : raw.width;
     const availW = Math.max(200, scroller.clientWidth - 48);
     applyZoom(availW / baseW);
-  }, [applyZoom, baseSizes, currentPage, defaultPageSize, viewerRotation]);
+  }, [applyZoom, baseSizes, currentPage, defaultPageSize, pageRotations, viewerRotation]);
 
   const handleFitPage = useCallback(() => {
     const scroller = scrollContainerRef.current;
     if (!scroller) return;
     const raw = baseSizes[currentPage] ?? defaultPageSize;
-    const rotated = viewerRotation % 180 !== 0;
+    const rotated = (viewerRotation + (pageRotations[currentPage] ?? 0)) % 180 !== 0;
     const baseW = rotated ? raw.height : raw.width;
     const baseH = rotated ? raw.width : raw.height;
     const availW = Math.max(200, scroller.clientWidth - 48);
     const availH = Math.max(200, scroller.clientHeight - 40);
     applyZoom(Math.min(availW / baseW, availH / baseH));
-  }, [applyZoom, baseSizes, currentPage, defaultPageSize, viewerRotation]);
+  }, [applyZoom, baseSizes, currentPage, defaultPageSize, pageRotations, viewerRotation]);
+
+  const rotateSinglePage90 = useCallback((pageNum: number) => {
+    setPageRotations((prev) => ({
+      ...prev,
+      [pageNum]: ((prev[pageNum] ?? 0) + 90) % 360,
+    }));
+  }, []);
 
   // Annotation command handlers
   const handleAddAnnotation = useCallback(
@@ -645,7 +844,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
   };
 
   // Export annotated PDF with pdf-lib
-  const handleExportAnnotatedPdf = async () => {
+  const handleExportAnnotatedPdf = useCallback(async () => {
     if (!asset || exporting) return;
     setExporting(true);
     setExportMessage(null);
@@ -655,6 +854,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
         fileName,
         annotations,
         viewerRotationDeg: viewerRotation,
+        pageRotations,
       });
       const outName = fileName.toLowerCase().endsWith('.pdf')
         ? `${fileName.slice(0, -4)}-annotated.pdf`
@@ -678,7 +878,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     } finally {
       setExporting(false);
     }
-  };
+  }, [annotations, asset, exporting, fileName, pageRotations, viewerRotation]);
 
   // Annotations grouped by page
   const annotationsByPage = useMemo(() => {
@@ -770,6 +970,534 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     }
   };
 
+  const buildEmptyReferenceMenuItems = useCallback(
+    (targetPage: number): ContextMenuEntry[] => {
+      const toolEntries: ContextMenuEntry[] = (
+        Object.keys(PDF_TOOL_LABELS) as PdfViewerTool[]
+      ).map((toolKey) => ({
+        type: 'action',
+        id: `pdf-tool-${toolKey}`,
+        label: PDF_TOOL_LABELS[toolKey],
+        role: 'menuitemradio',
+        checked: activeTool === toolKey,
+        disabled: isReadOnly && toolKey !== 'select-text',
+        onSelect: () => handleSelectTool(toolKey),
+      }));
+
+      const switchFileItems: ContextMenuEntry[] = tabs.map((t) => ({
+        type: 'action',
+        id: `ref-switch-${t.id}`,
+        label: t.fileName,
+        role: 'menuitemradio',
+        checked: t.id === activeTabId,
+        onSelect: () => onSelectTab?.(t.id),
+      }));
+
+      const showGroupsItems: ContextMenuEntry[] = [
+        {
+          type: 'action',
+          id: 'ref-grp-fileTabs',
+          label: 'File tabs',
+          role: 'menuitemcheckbox',
+          checked: visibleGroups.fileTabs,
+          keepOpen: true,
+          onSelect: () => onToggleGroup?.('fileTabs'),
+        },
+        {
+          type: 'action',
+          id: 'ref-grp-pageBar',
+          label: 'Page bar',
+          role: 'menuitemcheckbox',
+          checked: visibleGroups.pageBar,
+          keepOpen: true,
+          onSelect: () => onToggleGroup?.('pageBar'),
+        },
+        {
+          type: 'action',
+          id: 'ref-grp-annotationTools',
+          label: 'Annotation tools',
+          role: 'menuitemcheckbox',
+          checked: visibleGroups.annotationTools,
+          keepOpen: true,
+          onSelect: () => onToggleGroup?.('annotationTools'),
+        },
+        {
+          type: 'action',
+          id: 'ref-grp-searchBar',
+          label: 'Search bar',
+          role: 'menuitemcheckbox',
+          checked: visibleGroups.searchBar,
+          keepOpen: true,
+          onSelect: () => onToggleGroup?.('searchBar'),
+        },
+        {
+          type: 'action',
+          id: 'ref-grp-thumbnails',
+          label: 'Thumbnails',
+          role: 'menuitemcheckbox',
+          checked: visibleGroups.thumbnails,
+          keepOpen: true,
+          onSelect: () => onToggleGroup?.('thumbnails'),
+        },
+      ];
+
+      return [
+        {
+          type: 'submenu',
+          id: 'ref-zoom-sub',
+          label: `Zoom (${Math.round(zoom * 100)}%)`,
+          icon: <ZoomIn className="h-3.5 w-3.5" />,
+          items: [
+            {
+              type: 'action',
+              id: 'ref-zoom-fit-width',
+              label: 'Fit width',
+              onSelect: handleFitWidth,
+            },
+            {
+              type: 'action',
+              id: 'ref-zoom-fit-page',
+              label: 'Fit page',
+              onSelect: handleFitPage,
+            },
+            {
+              type: 'action',
+              id: 'ref-zoom-refit-width',
+              label: 'Refit to width',
+              onSelect: handleFitWidth,
+            },
+            { type: 'separator', id: 'ref-zoom-sep-1' },
+            ...[1, 1.25, 1.5, 2].map((zVal) => ({
+              type: 'action' as const,
+              id: `ref-zoom-${Math.round(zVal * 100)}`,
+              label: `${Math.round(zVal * 100)}%`,
+              role: 'menuitemradio' as const,
+              checked: Math.abs(zoom - zVal) < 0.02,
+              onSelect: () => applyZoom(zVal),
+            })),
+            {
+              type: 'action',
+              id: 'ref-zoom-custom',
+              label: 'Custom zoom…',
+              onSelect: () =>
+                setInlinePrompt({
+                  kind: 'custom-zoom',
+                  value: String(Math.round(zoom * 100)),
+                }),
+            },
+          ],
+        },
+        {
+          type: 'submenu',
+          id: 'ref-rotate-sub',
+          label: 'Rotate',
+          icon: <RotateCw className="h-3.5 w-3.5" />,
+          items: [
+            {
+              type: 'action',
+              id: 'ref-rot-right',
+              label: 'Rotate right 90°',
+              icon: <RotateCw className="h-3.5 w-3.5" />,
+              onSelect: () => setViewerRotation((r) => (r + 90) % 360),
+            },
+            {
+              type: 'action',
+              id: 'ref-rot-left',
+              label: 'Rotate left 90°',
+              icon: <RotateCcw className="h-3.5 w-3.5" />,
+              onSelect: () => setViewerRotation((r) => (r + 270) % 360),
+            },
+            {
+              type: 'action',
+              id: 'ref-rot-page',
+              label: `Rotate page ${targetPage} 90°`,
+              icon: <RotateCw className="h-3.5 w-3.5" />,
+              onSelect: () => rotateSinglePage90(targetPage),
+            },
+          ],
+        },
+        {
+          type: 'action',
+          id: 'ref-prev-page',
+          label: 'Previous page',
+          icon: <ChevronLeft className="h-3.5 w-3.5" />,
+          disabled: currentPage <= 1,
+          onSelect: () => jumpToPage(currentPage - 1),
+        },
+        {
+          type: 'action',
+          id: 'ref-next-page',
+          label: 'Next page',
+          icon: <ChevronRight className="h-3.5 w-3.5" />,
+          disabled: currentPage >= numPages,
+          onSelect: () => jumpToPage(currentPage + 1),
+        },
+        {
+          type: 'action',
+          id: 'ref-goto-page',
+          label: 'Go to page…',
+          onSelect: () =>
+            setInlinePrompt({ kind: 'goto-page', value: String(currentPage) }),
+        },
+        {
+          type: 'action',
+          id: 'ref-find',
+          label: 'Find in document',
+          icon: <Search className="h-3.5 w-3.5" />,
+          shortcut: 'Ctrl+F',
+          onSelect: () => {
+            setSearchOpen(true);
+            window.setTimeout(() => searchInputRef.current?.focus(), 20);
+          },
+        },
+        {
+          type: 'submenu',
+          id: 'ref-layout-sub',
+          label: 'Page layout',
+          items: [
+            {
+              type: 'action',
+              id: 'ref-layout-continuous',
+              label: 'Continuous',
+              role: 'menuitemradio',
+              checked: pageLayout === 'continuous',
+              onSelect: () => onChangePageLayout?.('continuous'),
+            },
+            {
+              type: 'action',
+              id: 'ref-layout-single',
+              label: 'Single page',
+              role: 'menuitemradio',
+              checked: pageLayout === 'single',
+              onSelect: () => onChangePageLayout?.('single'),
+            },
+          ],
+        },
+        { type: 'separator', id: 'ref-sep-files' },
+        {
+          type: 'action',
+          id: 'ref-open-file',
+          label: 'Open file…',
+          icon: <FilePlus className="h-3.5 w-3.5" />,
+          disabled: !onOpenFilePicker,
+          onSelect: () => onOpenFilePicker?.(),
+        },
+        ...(switchFileItems.length > 0
+          ? [
+              {
+                type: 'submenu' as const,
+                id: 'ref-switch-file',
+                label: 'Switch file',
+                items: switchFileItems,
+              },
+            ]
+          : []),
+        {
+          type: 'action',
+          id: 'ref-close-file',
+          label: 'Close file',
+          icon: <FileX className="h-3.5 w-3.5" />,
+          disabled: !onCloseActiveTab,
+          onSelect: () => onCloseActiveTab?.(),
+        },
+        {
+          type: 'action',
+          id: 'ref-export-pdf',
+          label: 'Export annotated PDF',
+          icon: <Download className="h-3.5 w-3.5" />,
+          disabled: exporting,
+          onSelect: () => void handleExportAnnotatedPdf(),
+        },
+        { type: 'separator', id: 'ref-sep-tools' },
+        {
+          type: 'submenu',
+          id: 'ref-annot-tools-sub',
+          label: 'Annotation tool',
+          icon: <Highlighter className="h-3.5 w-3.5" />,
+          items: toolEntries,
+        },
+        {
+          type: 'action',
+          id: 'ref-toggle-focus',
+          label: toolsCollapsed ? 'Show tools' : 'Hide tools',
+          icon: toolsCollapsed ? (
+            <Eye className="h-3.5 w-3.5" />
+          ) : (
+            <EyeOff className="h-3.5 w-3.5" />
+          ),
+          shortcut: 'Alt+R',
+          disabled: !onToggleToolsCollapsed,
+          onSelect: () => onToggleToolsCollapsed?.(),
+        },
+        {
+          type: 'submenu',
+          id: 'ref-show-groups-sub',
+          label: 'Show in reference panel',
+          items: showGroupsItems,
+        },
+      ];
+    },
+    [
+      activeTabId,
+      activeTool,
+      applyZoom,
+      currentPage,
+      exporting,
+      handleExportAnnotatedPdf,
+      handleFitPage,
+      handleFitWidth,
+      isReadOnly,
+      jumpToPage,
+      numPages,
+      onChangePageLayout,
+      onCloseActiveTab,
+      onOpenFilePicker,
+      onSelectTab,
+      onToggleGroup,
+      onToggleToolsCollapsed,
+      pageLayout,
+      rotateSinglePage90,
+      setSearchOpen,
+      tabs,
+      toolsCollapsed,
+      visibleGroups.annotationTools,
+      visibleGroups.fileTabs,
+      visibleGroups.pageBar,
+      visibleGroups.searchBar,
+      visibleGroups.thumbnails,
+      zoom,
+    ],
+  );
+
+  const handleOpenPageContextMenu = useCallback(
+    (payload: PdfPageContextMenuPayload) => {
+      const { hitAnnotation, textSelection, x, y, source, pageNumber } = payload;
+
+      if (hitAnnotation) {
+        const isPin = hitAnnotation.kind === 'sticky-note' || hitAnnotation.kind === 'comment';
+        const quoteOrText = String(
+          hitAnnotation.payload.text ?? hitAnnotation.payload.selectedText ?? '',
+        ).trim();
+
+        const items: ContextMenuEntry[] = [
+          {
+            type: 'swatch-row',
+            id: 'pdf-ann-colour',
+            label: 'Change colour',
+            options: PDF_TOOL_COLOURS.map((c) => ({
+              id: `ann-col-${c}`,
+              label: `Colour ${c}`,
+              colour: c,
+              active: hitAnnotation.colour.toLowerCase() === c.toLowerCase(),
+              disabled: isReadOnly,
+              onSelect: () =>
+                handleUpdateAnnotations(
+                  [hitAnnotation],
+                  [{ ...hitAnnotation, colour: c, updatedAt: Date.now() }],
+                  'Change annotation colour',
+                ),
+            })),
+          },
+          ...(isPin
+            ? [
+                {
+                  type: 'action' as const,
+                  id: 'pdf-ann-edit',
+                  label:
+                    hitAnnotation.kind === 'sticky-note' ? 'Edit note' : 'Edit comment',
+                  icon: <MessageSquare className="h-3.5 w-3.5" />,
+                  disabled: isReadOnly,
+                  onSelect: () => payload.openPinEditor(hitAnnotation),
+                },
+              ]
+            : []),
+          {
+            type: 'action',
+            id: 'pdf-ann-copy',
+            label: quoteOrText ? 'Copy text' : 'Duplicate mark',
+            icon: <Copy className="h-3.5 w-3.5" />,
+            disabled: !quoteOrText && isReadOnly,
+            onSelect: () => {
+              if (quoteOrText) {
+                void copyTextToClipboard(quoteOrText);
+              } else {
+                const clone: PdfAnnotation = {
+                  ...translatePdfAnnotation(hitAnnotation, 14, -14),
+                  id: crypto.randomUUID(),
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                };
+                handleAddAnnotation(clone, 'Duplicate annotation');
+              }
+            },
+          },
+          { type: 'separator', id: 'pdf-ann-sep' },
+          {
+            type: 'action',
+            id: 'pdf-ann-delete',
+            label: 'Delete',
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            danger: true,
+            disabled: isReadOnly,
+            onSelect: () => handleDeleteAnnotations([hitAnnotation], 'Delete annotation'),
+          },
+        ];
+
+        openMenu({
+          areaId: 'reference-panel',
+          areaTitle: 'Reference panel',
+          subtitle: `Page ${pageNumber} mark`,
+          x,
+          y,
+          source,
+          items,
+        });
+        return;
+      }
+
+      if (textSelection) {
+        const items: ContextMenuEntry[] = [
+          {
+            type: 'action',
+            id: 'pdf-sel-copy',
+            label: 'Copy',
+            icon: <Copy className="h-3.5 w-3.5" />,
+            shortcut: 'Ctrl+C',
+            onSelect: () => void copyTextToClipboard(textSelection.selectedText),
+          },
+          {
+            type: 'action',
+            id: 'pdf-sel-highlight',
+            label: 'Highlight',
+            icon: <Highlighter className="h-3.5 w-3.5" />,
+            disabled: isReadOnly,
+            onSelect: () => payload.applyTextAction(textSelection, 'highlight'),
+          },
+          {
+            type: 'swatch-row',
+            id: 'pdf-sel-hl-colours',
+            label: 'Highlight colour',
+            options: ['#FFE14D', '#4ADE80', '#60A5FA', '#F472B6'].map((c) => ({
+              id: `sel-hl-${c}`,
+              label: `Highlight ${c}`,
+              colour: c,
+              disabled: isReadOnly,
+              onSelect: () => payload.applyTextAction(textSelection, 'highlight', c),
+            })),
+          },
+          {
+            type: 'action',
+            id: 'pdf-sel-underline',
+            label: 'Underline',
+            icon: <Underline className="h-3.5 w-3.5" />,
+            disabled: isReadOnly,
+            onSelect: () => payload.applyTextAction(textSelection, 'underline'),
+          },
+          {
+            type: 'action',
+            id: 'pdf-sel-strike',
+            label: 'Strikethrough',
+            icon: <Strikethrough className="h-3.5 w-3.5" />,
+            disabled: isReadOnly,
+            onSelect: () => payload.applyTextAction(textSelection, 'strikethrough'),
+          },
+          {
+            type: 'action',
+            id: 'pdf-sel-comment',
+            label: 'Add comment',
+            icon: <MessageSquare className="h-3.5 w-3.5" />,
+            disabled: isReadOnly,
+            onSelect: () => payload.applyTextAction(textSelection, 'comment'),
+          },
+          { type: 'separator', id: 'pdf-sel-sep' },
+          {
+            type: 'action',
+            id: 'pdf-sel-search',
+            label: 'Search document',
+            icon: <Search className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              setSearchOpen(true);
+              setSearchQuery(textSelection.selectedText.slice(0, 80));
+              window.setTimeout(() => searchInputRef.current?.focus(), 20);
+            },
+          },
+        ];
+
+        openMenu({
+          areaId: 'reference-panel',
+          areaTitle: 'Reference panel',
+          subtitle: 'Selected text',
+          x,
+          y,
+          source,
+          items,
+        });
+        return;
+      }
+
+      openMenu({
+        areaId: 'reference-panel',
+        areaTitle: 'Reference panel',
+        subtitle: `Page ${pageNumber} of ${numPages}`,
+        x,
+        y,
+        source,
+        items: buildEmptyReferenceMenuItems(pageNumber),
+      });
+    },
+    [
+      buildEmptyReferenceMenuItems,
+      handleAddAnnotation,
+      handleDeleteAnnotations,
+      handleUpdateAnnotations,
+      isReadOnly,
+      numPages,
+      openMenu,
+      setSearchOpen,
+    ],
+  );
+
+  const handleOpenThumbnailContextMenu = useCallback(
+    (pageNum: number, x: number, y: number, source: ContextMenuInputSource) => {
+      openMenu({
+        areaId: 'reference-panel',
+        areaTitle: 'Reference panel',
+        subtitle: `Thumbnail · Page ${pageNum}`,
+        x,
+        y,
+        source,
+        items: [
+          {
+            type: 'action',
+            id: 'thumb-goto',
+            label: `Go to page ${pageNum}`,
+            onSelect: () => jumpToPage(pageNum),
+          },
+          {
+            type: 'action',
+            id: 'thumb-rotate-90',
+            label: 'Rotate page 90°',
+            icon: <RotateCw className="h-3.5 w-3.5" />,
+            onSelect: () => rotateSinglePage90(pageNum),
+          },
+        ],
+      });
+    },
+    [jumpToPage, openMenu, rotateSinglePage90],
+  );
+
+  useEffect(() => {
+    return registerArea('reference-panel', (x, y, source) => ({
+      areaId: 'reference-panel',
+      areaTitle: 'Reference panel',
+      subtitle: numPages > 0 ? `Page ${currentPage} of ${numPages}` : fileName,
+      x,
+      y,
+      source,
+      items: buildEmptyReferenceMenuItems(currentPage),
+    }));
+  }, [buildEmptyReferenceMenuItems, currentPage, fileName, numPages, registerArea]);
+
   if (assetLoading || docLoading) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--ink-desk)] p-6 text-sm text-[var(--ink-text-muted)]">
@@ -796,33 +1524,72 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     );
   }
 
-  const pageNumbers = Array.from({ length: numPages }, (_, i) => i + 1);
+  const pageNumbers =
+    pageLayout === 'single'
+      ? [Math.max(1, Math.min(numPages, currentPage))]
+      : Array.from({ length: numPages }, (_, i) => i + 1);
+  const allThumbnailPages = Array.from({ length: numPages }, (_, i) => i + 1);
   const totalSearchHits = searchMatches.reduce((sum, m) => sum + m.count, 0);
+
+  const showPageGroup = visibleGroups.pageBar;
+  const showAnnotationGroup = visibleGroups.annotationTools;
+  const renderAnyTopToolbar =
+    (!toolsCollapsed && (showPageGroup || showAnnotationGroup)) ||
+    (toolsCollapsed && peekingTools);
 
   return (
     <div
       ref={viewerRootRef}
       tabIndex={-1}
+      data-context-area="reference-panel"
       onKeyDown={handleViewerKeyDown}
-      className="flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)] text-[var(--ink-text)] focus:outline-none"
+      onContextMenu={(e) => {
+        if (isNativeEditableContextTarget(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const nativeEvt = e.nativeEvent as PointerEvent;
+        const src: ContextMenuInputSource =
+          nativeEvt && 'pointerType' in nativeEvt && nativeEvt.pointerType === 'pen'
+            ? 'pen'
+            : 'mouse';
+        openMenu({
+          areaId: 'reference-panel',
+          areaTitle: 'Reference panel',
+          subtitle: `Page ${currentPage} of ${numPages}`,
+          x: e.clientX,
+          y: e.clientY,
+          source: src,
+          items: buildEmptyReferenceMenuItems(currentPage),
+        });
+      }}
+      className="relative flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)] text-[var(--ink-text)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] focus-visible:outline-offset-[-2px]"
     >
-      {/* Top Viewer & Annotation Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs">
-        {/* Thumbnails toggle & Page Navigation */}
-        <button
-          type="button"
-          onClick={() => setThumbnailsOpen((o) => !o)}
-          title="Toggle page thumbnails"
-          aria-pressed={thumbnailsOpen}
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 ${
-            thumbnailsOpen
-              ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
-              : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
-          }`}
+      {/* Top Viewer & Annotation Toolbar (in-flow normally, absolute overlay when peeking in Focus View) */}
+      {renderAnyTopToolbar && (
+        <div
+          className={
+            toolsCollapsed && peekingTools
+              ? 'absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-2 sm:px-3 py-1.5 text-xs shadow-lg backdrop-blur-xs'
+              : 'flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 py-1.5 text-xs'
+          }
         >
-          <PanelLeft className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Pages</span>
-        </button>
+        {(showPageGroup || peekingTools) && (
+          <>
+            {/* Thumbnails toggle & Page Navigation */}
+            <button
+              type="button"
+              onClick={() => onToggleGroup?.('thumbnails')}
+              title="Toggle page thumbnails"
+              aria-pressed={thumbnailsOpen}
+              className={`ink-touch-btn inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 ${
+                thumbnailsOpen
+                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+              }`}
+            >
+              <PanelLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pages</span>
+            </button>
 
         <div className="flex items-center gap-1">
           <button
@@ -831,7 +1598,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             onClick={() => jumpToPage(currentPage - 1)}
             title="Previous page"
             aria-label="Previous PDF page"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -854,7 +1621,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
                 if (!Number.isNaN(parsed)) jumpToPage(parsed);
                 else setPageJumpDraft(String(currentPage));
               }}
-              className="w-11 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1.5 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)] focus:outline-none"
+              className="w-11 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1.5 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
             />
             <span className="text-[var(--ink-text-muted)] tabular-nums">/ {numPages}</span>
           </form>
@@ -864,7 +1631,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             onClick={() => jumpToPage(currentPage + 1)}
             title="Next page"
             aria-label="Next PDF page"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -873,13 +1640,13 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
         <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
 
         {/* Zoom, Fit & Rotate */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => applyZoom(zoom - 0.15)}
             title="Zoom out"
             aria-label="Zoom out PDF"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -900,7 +1667,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
                 if (!Number.isNaN(pct)) applyZoom(pct / 100);
                 else setZoomDraft(String(Math.round(zoom * 100)));
               }}
-              className="w-12 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)] focus:outline-none"
+              className="w-12 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
             />
           </form>
           <span className="text-[11px] text-[var(--ink-text-muted)]">%</span>
@@ -909,23 +1676,23 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             onClick={() => applyZoom(zoom + 0.15)}
             title="Zoom in"
             aria-label="Zoom in PDF"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={handleFitWidth}
-            title="Fit page width"
-            className="rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+            title="Refit document to current panel width"
+            className="ink-touch-row rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
           >
-            Fit width
+            Refit width
           </button>
           <button
             type="button"
             onClick={handleFitPage}
             title="Fit whole page"
-            className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+            className="ink-touch-row inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
           >
             <Maximize2 className="h-3 w-3" />
             <span>Fit page</span>
@@ -935,7 +1702,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             onClick={() => setViewerRotation((r) => (r + 270) % 360)}
             title="Rotate 90° left"
             aria-label="Rotate PDF left"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
@@ -944,15 +1711,18 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             onClick={() => setViewerRotation((r) => (r + 90) % 360)}
             title={`Rotate 90° right (${viewerRotation}°)`}
             aria-label="Rotate PDF right"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
           >
             <RotateCw className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+          </>
+        )}
 
         {/* Annotation Tools */}
+        {(showAnnotationGroup || peekingTools) && (
         <div className="flex flex-wrap items-center gap-1">
           {[
             { id: 'select-text' as const, label: 'Select', icon: MousePointer2, tip: 'Select PDF text' },
@@ -1068,10 +1838,11 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             />
           </div>
         </div>
+        )}
 
         <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
 
-        {/* Undo / Redo, Search, Comments & Export */}
+        {/* Undo / Redo, Search, Comments, Focus Toggle & Export */}
         <div className="ml-auto flex items-center gap-1">
           {selectedAnnotationIds.length > 0 && !isReadOnly && (
             <button
@@ -1145,6 +1916,18 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             <span>Notes ({commentsAndNotes.length})</span>
           </button>
 
+          {onToggleToolsCollapsed && (
+            <button
+              type="button"
+              onClick={onToggleToolsCollapsed}
+              title={toolsCollapsed ? 'Show reference tools (Alt+R)' : 'Hide reference tools (Alt+R)'}
+              aria-label={toolsCollapsed ? 'Show reference tools' : 'Hide reference tools'}
+              className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+            >
+              {toolsCollapsed ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={exporting}
@@ -1157,6 +1940,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* Search bar (Ctrl+F) */}
       {searchOpen && (
@@ -1284,30 +2068,33 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             aria-label="PDF page thumbnails"
             className="flex w-36 shrink-0 flex-col gap-2 overflow-y-auto border-r border-[var(--ink-border)] bg-[var(--ink-surface)] p-2"
           >
-            {pageNumbers.map((p) => (
+            {allThumbnailPages.map((p) => (
               <PdfThumbnailTile
                 key={p}
                 pdfDoc={pdfDoc}
                 pageNumber={p}
                 isActive={p === currentPage}
                 viewerRotation={viewerRotation}
+                pageRotationOverride={pageRotations[p] ?? 0}
                 annotationCount={annotationsByPage.get(p)?.length ?? 0}
                 onJumpToPage={jumpToPage}
+                onOpenContextMenu={handleOpenThumbnailContextMenu}
               />
             ))}
           </aside>
         )}
 
-        {/* Continuous Scroll PDF Canvas */}
+        {/* Scrollable PDF Canvas */}
         <div
           ref={scrollContainerRef}
-          className="min-h-0 flex-1 overflow-auto bg-[var(--ink-desk)] p-4"
+          className="relative min-h-0 flex-1 overflow-auto bg-[var(--ink-desk)] p-4"
         >
           <div className="flex flex-col items-center gap-4">
             {pageNumbers.map((p) => {
               const isNear =
-                p >= Math.max(1, visibleRange.start - 2) &&
-                p <= Math.min(numPages, visibleRange.end + 2);
+                pageLayout === 'single' ||
+                (p >= Math.max(1, visibleRange.start - 2) &&
+                  p <= Math.min(numPages, visibleRange.end + 2));
               return (
                 <PdfPageSlot
                   key={p}
@@ -1317,6 +2104,7 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
                   fallbackSize={baseSizes[p] ?? defaultPageSize}
                   zoom={zoom}
                   viewerRotation={viewerRotation}
+                  pageRotationOverride={pageRotations[p] ?? 0}
                   isNearViewport={isNear}
                   activeTool={activeTool}
                   activeShapeKind={activeShapeKind}
@@ -1337,11 +2125,101 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
                     setActiveCommentId(ann.id);
                     setCommentsOpen(true);
                   }}
+                  onOpenPageContextMenu={handleOpenPageContextMenu}
                   registerPageElement={registerPageElement}
                 />
               );
             })}
           </div>
+
+          {/* Subtle active-tool badge when annotation tools are hidden in Focus View */}
+          {(toolsCollapsed || !visibleGroups.annotationTools) && (
+            <button
+              type="button"
+              onClick={() => onToggleToolsCollapsed?.()}
+              title="Active PDF tool — click or press Alt+R to show tools"
+              className="sticky bottom-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]/90 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-text)] shadow-sm backdrop-blur-xs hover:border-[var(--ink-accent)]"
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full border border-black/20"
+                style={{ backgroundColor: toolColour }}
+              />
+              <span>{PDF_TOOL_LABELS[activeTool]}</span>
+            </button>
+          )}
+
+          {/* Auto-fading Page X / Y pill while page bar is hidden */}
+          {pageHudVisible && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none sticky bottom-3 float-right mr-3 z-20 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]/92 px-3 py-1 text-[11px] font-semibold tabular-nums text-[var(--ink-text)] shadow-sm"
+            >
+              Page {currentPage} / {numPages}
+            </div>
+          )}
+
+          {/* Inline Go to Page / Custom Zoom prompt (promptless replacement for window.prompt) */}
+          {inlinePrompt && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={inlinePrompt.kind === 'goto-page' ? 'Go to page' : 'Custom zoom percentage'}
+              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const num = parseFloat(inlinePrompt.value);
+                  if (!Number.isNaN(num)) {
+                    if (inlinePrompt.kind === 'goto-page') {
+                      jumpToPage(num);
+                    } else {
+                      applyZoom(num / 100);
+                    }
+                  }
+                  setInlinePrompt(null);
+                }}
+                className="w-72 rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-4 text-xs shadow-xl"
+              >
+                <p className="mb-2 font-semibold text-[var(--ink-text)]">
+                  {inlinePrompt.kind === 'goto-page'
+                    ? `Go to page (1–${numPages})`
+                    : 'Custom zoom (%)'}
+                </p>
+                <input
+                  type="number"
+                  autoFocus
+                  min={inlinePrompt.kind === 'goto-page' ? 1 : 25}
+                  max={inlinePrompt.kind === 'goto-page' ? numPages : 400}
+                  value={inlinePrompt.value}
+                  onChange={(e) =>
+                    setInlinePrompt({ ...inlinePrompt, value: e.target.value })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setInlinePrompt(null);
+                  }}
+                  className="mb-3 w-full rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-2.5 py-1.5 text-sm focus:border-[var(--ink-accent)] focus:outline-none"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInlinePrompt(null)}
+                    className="rounded-md border border-[var(--ink-border)] px-3 py-1 font-medium hover:border-[var(--ink-accent)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-md bg-[var(--ink-accent)] px-3 py-1 font-semibold text-white"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
 
         {/* Sticky Notes & Comments Drawer */}

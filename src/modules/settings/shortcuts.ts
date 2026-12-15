@@ -146,6 +146,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     description: 'Enter or exit Teaching Mode and Full Screen presentation.',
   },
   {
+    id: 'toggleReferenceTools',
+    label: 'Hide / show reference tools',
+    category: 'Navigation & Workspace',
+    defaultCombo: 'Alt+R',
+    description: 'Collapse or show Reference panel toolbars without changing zoom.',
+  },
+  {
     id: 'newPage',
     label: 'Add new page',
     category: 'Files & Settings',

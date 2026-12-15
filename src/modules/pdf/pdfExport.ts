@@ -116,6 +116,7 @@ export async function exportAnnotatedPdf(params: {
   fileName: string;
   annotations: readonly PdfAnnotation[];
   viewerRotationDeg: number;
+  pageRotations?: Record<number, number>;
 }): Promise<Uint8Array> {
   const bytes = new Uint8Array(await params.sourcePdfBlob.arrayBuffer());
 
@@ -154,8 +155,10 @@ export async function exportAnnotatedPdf(params: {
   for (let i = 0; i < totalPages; i++) {
     const pdfPage = pdfDoc.getPage(i);
     const origAngle = pdfPage.getRotation().angle;
-    const finalAngle = ((origAngle + params.viewerRotationDeg) % 360 + 360) % 360;
-    if (params.viewerRotationDeg !== 0) {
+    const perPageRot = params.pageRotations?.[i + 1] ?? 0;
+    const extraRot = params.viewerRotationDeg + perPageRot;
+    const finalAngle = ((origAngle + extraRot) % 360 + 360) % 360;
+    if (extraRot !== 0) {
       pdfPage.setRotation(degrees(finalAngle));
     }
 

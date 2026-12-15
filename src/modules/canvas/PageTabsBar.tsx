@@ -17,6 +17,12 @@ import {
 } from 'lucide-react';
 import { MAX_ZOOM, MIN_ZOOM } from '../../constants/app';
 import type { Page } from '../../types/inkdesk';
+import {
+  isNativeEditableContextTarget,
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuInputSource,
+} from '../contextMenu';
 
 interface PageTabsBarProps {
   pages: Page[];
@@ -58,12 +64,9 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
 
-  const [menuState, setMenuState] = useState<{
-    page: Page;
-    x: number;
-    y: number;
-  } | null>(null);
+  const { openMenu, closeMenu } = useContextMenu();
   const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
@@ -74,48 +77,137 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
     pages.findIndex((p) => p.id === activePageId),
   );
 
-  // Keep active tab scrolled into view
+  // Keep active tab scrolled into view (respecting reduced motion)
   useEffect(() => {
     const el = tabRefs.current.get(activePageId);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      const reduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({
+        behavior: reduced ? 'auto' : 'smooth',
+        block: 'nearest',
+        inline: 'nearest',
+      });
     }
   }, [activePageId, pages.length]);
 
-  // Close context menu on outside click or Escape
-  useEffect(() => {
-    if (!menuState) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-tab-context-menu]')) return;
-      setMenuState(null);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuState(null);
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [menuState]);
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+  };
 
-  const openMenuAt = (page: Page, clientX: number, clientY: number) => {
-    const clampedX = Math.min(clientX, window.innerWidth - 210);
-    const clampedY = Math.max(12, clientY - 240);
-    setMenuState({ page, x: Math.max(12, clampedX), y: clampedY });
+  useEffect(() => () => clearLongPress(), []);
+
+  const startRename = (page: Page) => {
+    closeMenu();
+    setRenamingPageId(page.id);
+    setRenameValue(page.title);
+  };
+
+  const openMenuAt = (
+    page: Page,
+    clientX: number,
+    clientY: number,
+    source: ContextMenuInputSource = 'mouse',
+  ) => {
+    const idx = pages.findIndex((p) => p.id === page.id);
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'action',
+        id: 'tab-rename',
+        label: 'Rename',
+        icon: <Pencil className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => startRename(page),
+      },
+      {
+        type: 'action',
+        id: 'tab-duplicate',
+        label: 'Duplicate',
+        icon: <Copy className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onDuplicatePage(page.id),
+      },
+      {
+        type: 'action',
+        id: 'tab-favourite',
+        label: page.favourite ? 'Unfavourite' : 'Favourite',
+        icon: (
+          <Star
+            className="h-3.5 w-3.5 text-amber-500"
+            fill={page.favourite ? 'currentColor' : 'none'}
+          />
+        ),
+        disabled: isReadOnly,
+        onSelect: () => onToggleFavouritePage(page.id),
+      },
+      {
+        type: 'action',
+        id: 'tab-move-section',
+        label: 'Move to section…',
+        icon: <FolderInput className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onOpenMovePageModal(page),
+      },
+      { type: 'separator', id: 'tab-sep-1' },
+      {
+        type: 'action',
+        id: 'tab-move-left',
+        label: 'Move left',
+        icon: <ArrowLeft className="h-3.5 w-3.5" />,
+        disabled: isReadOnly || idx <= 0,
+        onSelect: () => {
+          if (idx > 0) onMovePage(page.id, idx - 1);
+        },
+      },
+      {
+        type: 'action',
+        id: 'tab-move-right',
+        label: 'Move right',
+        icon: <ArrowRight className="h-3.5 w-3.5" />,
+        disabled: isReadOnly || idx >= pages.length - 1,
+        onSelect: () => {
+          if (idx < pages.length - 1) onMovePage(page.id, idx + 1);
+        },
+      },
+      { type: 'separator', id: 'tab-sep-2' },
+      {
+        type: 'action',
+        id: 'tab-clear',
+        label: 'Clear content…',
+        icon: <Eraser className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onRequestClearPage(page),
+      },
+      {
+        type: 'action',
+        id: 'tab-delete',
+        label: 'Delete page…',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        disabled: isReadOnly,
+        onSelect: () => onRequestDeletePage(page),
+      },
+    ];
+
+    openMenu({
+      areaId: 'page-tabs',
+      areaTitle: 'Canvas page tabs',
+      subtitle: page.title,
+      x: clientX,
+      y: clientY,
+      source,
+      items,
+    });
   };
 
   const openMenuFromButton = (page: Page, buttonEl: HTMLElement) => {
     const rect = buttonEl.getBoundingClientRect();
-    openMenuAt(page, rect.left, rect.top);
-  };
-
-  const startRename = (page: Page) => {
-    setMenuState(null);
-    setRenamingPageId(page.id);
-    setRenameValue(page.title);
+    openMenuAt(page, rect.left, rect.top, 'mouse');
   };
 
   const commitRename = () => {
@@ -164,7 +256,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
 
   return (
     <div
-      className="relative flex h-11 select-none items-end justify-between border-t border-[var(--ink-border)] bg-[var(--ink-desk)] px-2 pt-1 text-sm"
+      className="relative flex min-h-11 select-none items-end justify-between border-t border-[var(--ink-border)] bg-[var(--ink-desk)] px-1.5 sm:px-2 pt-1 text-sm"
       role="region"
       aria-label="Canvas page tabs"
     >
@@ -177,7 +269,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
             disabled={activeIndex <= 0}
             title="Previous page (PageUp)"
             aria-label="Previous page"
-            className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface)] disabled:opacity-35 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
+            className="ink-touch-btn flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface)] disabled:opacity-35 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -188,6 +280,15 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           className="flex min-w-0 flex-1 items-end gap-1 overflow-x-auto overflow-y-hidden pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           role="tablist"
           aria-label="Pages"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              goPrev();
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              goNext();
+            }
+          }}
         >
           {pages.map((page, index) => {
             const isActive = page.id === activePageId;
@@ -230,29 +331,35 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                   setDragOverPageId(null);
                 }}
                 onContextMenu={(e) => {
+                  if (isNativeEditableContextTarget(e.target)) return;
                   e.preventDefault();
-                  openMenuAt(page, e.clientX, e.clientY);
+                  e.stopPropagation();
+                  openMenuAt(page, e.clientX, e.clientY, 'mouse');
                 }}
                 onTouchStart={(e) => {
                   const touch = e.touches[0];
                   if (!touch) return;
+                  clearLongPress();
+                  touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
                   longPressTimerRef.current = window.setTimeout(() => {
-                    openMenuAt(page, touch.clientX, touch.clientY);
+                    touchOriginRef.current = null;
+                    openMenuAt(page, touch.clientX, touch.clientY, 'touch');
                   }, 500);
                 }}
-                onTouchEnd={() => {
-                  if (longPressTimerRef.current !== null) {
-                    window.clearTimeout(longPressTimerRef.current);
-                    longPressTimerRef.current = null;
+                onTouchEnd={clearLongPress}
+                onTouchCancel={clearLongPress}
+                onTouchMove={(e) => {
+                  const touch = e.touches[0];
+                  const orig = touchOriginRef.current;
+                  if (
+                    orig &&
+                    touch &&
+                    Math.hypot(touch.clientX - orig.x, touch.clientY - orig.y) > 8
+                  ) {
+                    clearLongPress();
                   }
                 }}
-                onTouchMove={() => {
-                  if (longPressTimerRef.current !== null) {
-                    window.clearTimeout(longPressTimerRef.current);
-                    longPressTimerRef.current = null;
-                  }
-                }}
-                className={`group relative flex h-9 shrink-0 items-center transition-colors ${
+                className={`group relative flex h-10 md:h-9 shrink-0 items-center transition-colors ${
                   isDragTarget ? 'ring-2 ring-[var(--ink-accent)] rounded-t-lg' : ''
                 }`}
               >
@@ -298,6 +405,17 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                       aria-selected={isActive}
                       onClick={() => onSelectPage(page.id)}
                       onDoubleClick={() => !isReadOnly && startRename(page)}
+                      onKeyDown={(e) => {
+                        if (
+                          (e.shiftKey && e.key === 'F10') ||
+                          e.key === 'ContextMenu'
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const r = e.currentTarget.getBoundingClientRect();
+                          openMenuAt(page, r.left + 12, r.top, 'keyboard');
+                        }
+                      }}
                       title={`${page.title} (Right-click or drag to reorder)`}
                       className="inline-flex max-w-[148px] items-center gap-1 truncate whitespace-nowrap text-left text-xs leading-none py-1.5 focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
                     >
@@ -316,8 +434,8 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
                     }}
                     title={`Options for ${page.title}`}
                     aria-label={`Options for ${page.title}`}
-                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded transition-opacity hover:bg-black/8 dark:hover:bg-white/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] ${
-                      isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-80'
+                    className={`flex h-7 w-7 md:h-6 md:w-6 shrink-0 items-center justify-center rounded transition-opacity hover:bg-black/8 dark:hover:bg-white/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] ${
+                      isActive ? 'opacity-85' : 'opacity-70 md:opacity-0 md:group-hover:opacity-80'
                     }`}
                   >
                     <MoreVertical className="h-3.5 w-3.5" />
@@ -333,7 +451,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
             disabled={isReadOnly}
             title="Add new page after current page"
             aria-label="Add new page"
-            className="mb-1 ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)] hover:text-[var(--ink-accent)] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
+            className="ink-touch-btn mb-1 ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)] hover:text-[var(--ink-accent)] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -346,7 +464,7 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
             disabled={activeIndex >= pages.length - 1}
             title="Next page (PageDown)"
             aria-label="Next page"
-            className="flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface)] disabled:opacity-35 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
+            className="ink-touch-btn flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-text)] hover:bg-[var(--ink-surface)] disabled:opacity-35 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
@@ -399,139 +517,11 @@ export const PageTabsBar: React.FC<PageTabsBarProps> = ({
           onClick={onToggleVisible}
           title="Hide page tabs strip"
           aria-label="Hide page tabs strip"
-          className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--ink-surface)] text-[var(--ink-text-muted)] hover:text-[var(--ink-text)] focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
+          className="ink-touch-btn flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--ink-surface)] text-[var(--ink-text-muted)] hover:text-[var(--ink-text)] focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
         >
           <ChevronDown className="h-4 w-4" />
         </button>
       </div>
-
-      {/* Tab context menu */}
-      {menuState && (
-        <div
-          data-tab-context-menu
-          role="menu"
-          aria-label={`Actions for ${menuState.page.title}`}
-          style={{ left: `${menuState.x}px`, top: `${menuState.y}px` }}
-          className="fixed z-50 w-48 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] py-1.5 text-sm text-[var(--ink-text)] shadow-xl"
-        >
-          {(() => {
-            const idx = pages.findIndex((p) => p.id === menuState.page.id);
-            return (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => startRename(menuState.page)}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  <span>Rename</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => {
-                    onDuplicatePage(menuState.page.id);
-                    setMenuState(null);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Duplicate</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => {
-                    onToggleFavouritePage(menuState.page.id);
-                    setMenuState(null);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <Star
-                    className="h-3.5 w-3.5 text-amber-500"
-                    fill={menuState.page.favourite ? 'currentColor' : 'none'}
-                  />
-                  <span>{menuState.page.favourite ? 'Unfavourite' : 'Favourite'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => {
-                    const target = menuState.page;
-                    setMenuState(null);
-                    onOpenMovePageModal(target);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <FolderInput className="h-3.5 w-3.5" />
-                  <span>Move to section…</span>
-                </button>
-                <div className="my-1 border-t border-[var(--ink-border)]" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly || idx <= 0}
-                  onClick={() => {
-                    if (idx > 0) onMovePage(menuState.page.id, idx - 1);
-                    setMenuState(null);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Move left</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly || idx >= pages.length - 1}
-                  onClick={() => {
-                    if (idx < pages.length - 1) onMovePage(menuState.page.id, idx + 1);
-                    setMenuState(null);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <ArrowRight className="h-3.5 w-3.5" />
-                  <span>Move right</span>
-                </button>
-                <div className="my-1 border-t border-[var(--ink-border)]" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => {
-                    const target = menuState.page;
-                    setMenuState(null);
-                    onRequestClearPage(target);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <Eraser className="h-3.5 w-3.5" />
-                  <span>Clear content…</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isReadOnly}
-                  onClick={() => {
-                    const target = menuState.page;
-                    setMenuState(null);
-                    onRequestDeletePage(target);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--ink-danger)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete page…</span>
-                </button>
-              </>
-            );
-          })()}
-        </div>
-      )}
     </div>
   );
 };

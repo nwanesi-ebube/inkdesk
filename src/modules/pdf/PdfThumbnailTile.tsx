@@ -6,8 +6,10 @@ interface PdfThumbnailTileProps {
   pageNumber: number;
   isActive: boolean;
   viewerRotation: number;
+  pageRotationOverride?: number;
   annotationCount: number;
   onJumpToPage: (pageNumber: number) => void;
+  onOpenContextMenu?: (pageNumber: number, x: number, y: number, source: 'mouse' | 'touch' | 'keyboard') => void;
 }
 
 export const PdfThumbnailTile: React.FC<PdfThumbnailTileProps> = ({
@@ -15,13 +17,25 @@ export const PdfThumbnailTile: React.FC<PdfThumbnailTileProps> = ({
   pageNumber,
   isActive,
   viewerRotation,
+  pageRotationOverride = 0,
   annotationCount,
   onJumpToPage,
+  onOpenContextMenu,
 }) => {
   const hostRef = useRef<HTMLButtonElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
+  const longPressRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [isVisible, setIsVisible] = useState(false);
+
+  const clearLongPress = () => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+    touchStartRef.current = null;
+  };
 
   useEffect(() => {
     const el = hostRef.current;
@@ -66,7 +80,7 @@ export const PdfThumbnailTile: React.FC<PdfThumbnailTileProps> = ({
           return;
         }
         pageProxy = page;
-        const rot = (page.rotate + viewerRotation) % 360;
+        const rot = (page.rotate + viewerRotation + pageRotationOverride) % 360;
         const unscaled = page.getViewport({ scale: 1, rotation: rot });
         const targetW = 108;
         const scale = targetW / Math.max(1, unscaled.width);
@@ -108,13 +122,44 @@ export const PdfThumbnailTile: React.FC<PdfThumbnailTileProps> = ({
         }
       }
     };
-  }, [isVisible, pageNumber, pdfDoc, viewerRotation]);
+  }, [isVisible, pageNumber, pageRotationOverride, pdfDoc, viewerRotation]);
 
   return (
     <button
       ref={hostRef}
       type="button"
       onClick={() => onJumpToPage(pageNumber)}
+      onContextMenu={(e) => {
+        if (!onOpenContextMenu) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenContextMenu(pageNumber, e.clientX, e.clientY, 'mouse');
+      }}
+      onTouchStart={(e) => {
+        if (!onOpenContextMenu) return;
+        const touch = e.touches[0];
+        if (!touch) return;
+        clearLongPress();
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+        longPressRef.current = window.setTimeout(() => {
+          onOpenContextMenu(pageNumber, touch.clientX, touch.clientY, 'touch');
+          clearLongPress();
+        }, 500);
+      }}
+      onTouchMove={(e) => {
+        const touch = e.touches[0];
+        if (!touch || !touchStartRef.current) return;
+        if (
+          Math.hypot(
+            touch.clientX - touchStartRef.current.x,
+            touch.clientY - touchStartRef.current.y,
+          ) > 8
+        ) {
+          clearLongPress();
+        }
+      }}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
       className={`group flex w-full flex-col items-center gap-1 rounded-lg border p-1.5 text-[11px] transition-colors ${
         isActive
           ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 font-semibold text-[var(--ink-accent)]'

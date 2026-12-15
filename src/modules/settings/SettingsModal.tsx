@@ -772,6 +772,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onUpdateSettings({
                           splitLayout: {
                             viewMode: settings.splitLayout?.viewMode ?? 'board',
+                            ...(settings.splitLayout ?? {}),
                             orientation: ori,
                             swapped: settings.splitLayout?.swapped ?? false,
                             dividerRatio: settings.splitLayout?.dividerRatio ?? wsDefaults.splitDividerRatio,

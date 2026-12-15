@@ -13,6 +13,7 @@ import {
 import type { ActiveCanvasTool, AttachmentElement, Point2D } from '../../types/inkdesk';
 import { formatBytes, triggerBlobDownload, useAssetResource } from '../storage/assetManager';
 import { classifyDocumentFile } from './documentParsers';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface AttachmentItemProps {
   element: AttachmentElement;
@@ -60,6 +61,7 @@ export const AttachmentItem: React.FC<AttachmentItemProps> = ({
   const isPowerPoint = kind === 'ppt';
 
   const startMove = (e: React.PointerEvent) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -132,6 +134,7 @@ export const AttachmentItem: React.FC<AttachmentItemProps> = ({
       ref={cardRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);

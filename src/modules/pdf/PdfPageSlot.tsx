@@ -18,6 +18,13 @@ import {
   type PdfShapeKind,
   type PdfStrokePoint,
 } from './pdfAnnotations';
+import {
+  isNativeEditableContextTarget,
+  isSecondaryOrBarrelPointerDown,
+  KEYBOARD_CONTEXT_MENU_EVENT,
+  type ContextMenuInputSource,
+  type KeyboardContextMenuDetail,
+} from '../contextMenu';
 
 export type PdfViewerTool =
   | 'select-text'
@@ -42,6 +49,29 @@ interface SelectionActionPopup {
   selectedText: string;
 }
 
+export interface PdfPageContextMenuSelection {
+  rects: PdfRect[];
+  underlineLines: PdfLine[];
+  strikeLines: PdfLine[];
+  anchorPdf: Point2D;
+  selectedText: string;
+}
+
+export interface PdfPageContextMenuPayload {
+  pageNumber: number;
+  x: number;
+  y: number;
+  source: ContextMenuInputSource;
+  hitAnnotation: PdfAnnotation | null;
+  textSelection: PdfPageContextMenuSelection | null;
+  applyTextAction: (
+    sel: PdfPageContextMenuSelection,
+    action: 'highlight' | 'underline' | 'strikethrough' | 'comment',
+    colourOverride?: string,
+  ) => void;
+  openPinEditor: (ann: PdfAnnotation) => void;
+}
+
 interface PdfPageSlotProps {
   pdfDocumentId: string;
   pdfDoc: PDFDocumentProxy;
@@ -49,6 +79,7 @@ interface PdfPageSlotProps {
   fallbackSize: { width: number; height: number };
   zoom: number;
   viewerRotation: number;
+  pageRotationOverride?: number;
   isNearViewport: boolean;
   activeTool: PdfViewerTool;
   activeShapeKind: PdfShapeKind;
@@ -70,6 +101,7 @@ interface PdfPageSlotProps {
   ) => void;
   onSelectAnnotationIds: (ids: string[]) => void;
   onOpenComment: (ann: PdfAnnotation) => void;
+  onOpenPageContextMenu?: (payload: PdfPageContextMenuPayload) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
@@ -107,6 +139,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
   fallbackSize,
   zoom,
   viewerRotation,
+  pageRotationOverride = 0,
   isNearViewport,
   activeTool,
   activeShapeKind,
@@ -124,6 +157,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
   onUpdateAnnotations,
   onSelectAnnotationIds,
   onOpenComment,
+  onOpenPageContextMenu,
   registerPageElement,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -136,7 +170,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
 
   const [viewportState, setViewportState] = useState<PageViewport | null>(null);
   const [pageCssSize, setPageCssSize] = useState<{ width: number; height: number }>(() => {
-    const rotated = viewerRotation % 180 !== 0;
+    const rotated = (viewerRotation + pageRotationOverride) % 180 !== 0;
     return {
       width: Math.round((rotated ? fallbackSize.height : fallbackSize.width) * zoom),
       height: Math.round((rotated ? fallbackSize.width : fallbackSize.height) * zoom),
@@ -146,6 +180,10 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
   const [selectionPopup, setSelectionPopup] = useState<SelectionActionPopup | null>(null);
   const [openStickyNoteId, setOpenStickyNoteId] = useState<string | null>(null);
   const [stickyDraft, setStickyDraft] = useState('');
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const activeTouchIdsRef = useRef<Set<number>>(new Set());
 
   // Drawing / interaction refs (zero React re-renders during pointer move)
   const interactionRef = useRef<{
@@ -171,12 +209,12 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
 
   // Keep container dimensions synced synchronously on zoom/rotation changes
   useEffect(() => {
-    const rotated = viewerRotation % 180 !== 0;
+    const rotated = (viewerRotation + pageRotationOverride) % 180 !== 0;
     setPageCssSize({
       width: Math.round((rotated ? fallbackSize.height : fallbackSize.width) * zoom),
       height: Math.round((rotated ? fallbackSize.width : fallbackSize.height) * zoom),
     });
-  }, [fallbackSize.height, fallbackSize.width, viewerRotation, zoom]);
+  }, [fallbackSize.height, fallbackSize.width, pageRotationOverride, viewerRotation, zoom]);
 
   // Render PDF page + TextLayer ONLY when inside visible buffer, cancelling outdated tasks
   useEffect(() => {
@@ -226,7 +264,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
         const baseVp = page.getViewport({ scale: 1, rotation: page.rotate });
         onMeasurePage(pageNumber, baseVp.width, baseVp.height);
 
-        const totalRotation = (page.rotate + viewerRotation) % 360;
+        const totalRotation = (page.rotate + viewerRotation + pageRotationOverride) % 360;
         const vp = page.getViewport({ scale: zoom, rotation: totalRotation });
         const cssW = Math.max(1, Math.round(vp.width));
         const cssH = Math.max(1, Math.round(vp.height));
@@ -337,6 +375,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
     onMeasurePage,
     onTextDetected,
     pageNumber,
+    pageRotationOverride,
     pdfDoc,
     viewerRotation,
     zoom,
@@ -650,99 +689,252 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
     });
   };
 
+  const extractCurrentTextSelection = useCallback((): PdfPageContextMenuSelection | null => {
+    if (!viewportState || !containerRef.current || !textLayerRef.current) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!textLayerRef.current.contains(range.commonAncestorContainer)) return null;
+    const selectedText = sel.toString().trim();
+    if (!selectedText) return null;
+
+    const containerRect = containerRef.current.getBoundingClientRect();
+    const rawRects = Array.from(range.getClientRects()).map((r) => ({
+      left: r.left - containerRect.left,
+      top: r.top - containerRect.top,
+      right: r.right - containerRect.left,
+      bottom: r.bottom - containerRect.top,
+    }));
+    const lineRects = mergeLineRects(rawRects);
+    if (lineRects.length === 0) return null;
+
+    const rects: PdfRect[] = lineRects.map((lr) => viewportRectToPdfRect(lr, viewportState));
+    const underlineLines: PdfLine[] = lineRects.map((lr) => {
+      const p1 = viewportState.convertToPdfPoint(lr.left, lr.bottom - 1) as [number, number];
+      const p2 = viewportState.convertToPdfPoint(lr.right, lr.bottom - 1) as [number, number];
+      return { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1] };
+    });
+    const strikeLines: PdfLine[] = lineRects.map((lr) => {
+      const midY = lr.top + (lr.bottom - lr.top) * 0.52;
+      const p1 = viewportState.convertToPdfPoint(lr.left, midY) as [number, number];
+      const p2 = viewportState.convertToPdfPoint(lr.right, midY) as [number, number];
+      return { x1: p1[0], y1: p1[1], x2: p2[0], y2: p2[1] };
+    });
+    const first = lineRects[0];
+    const [ax, ay] = viewportState.convertToPdfPoint(first.right, first.top) as [number, number];
+    return {
+      rects,
+      underlineLines,
+      strikeLines,
+      anchorPdf: { x: ax, y: ay },
+      selectedText,
+    };
+  }, [viewportState]);
+
+  const applySelectionPayloadAction = useCallback(
+    (
+      selPayload: PdfPageContextMenuSelection,
+      action: 'highlight' | 'underline' | 'strikethrough' | 'comment',
+      colourOverride?: string,
+    ) => {
+      if (isReadOnly) return;
+      const now = Date.now();
+      const chosenColour =
+        colourOverride ??
+        (action === 'highlight' && toolColour === '#17233F' ? '#FFE14D' : toolColour);
+
+      if (action === 'highlight') {
+        onAddAnnotation(
+          {
+            id: crypto.randomUUID(),
+            pdfDocumentId,
+            pageNumber,
+            kind: 'highlight',
+            colour: chosenColour,
+            opacity: 0.38,
+            bounds: computeUnionPdfRect(selPayload.rects),
+            payload: {
+              rects: selPayload.rects,
+              selectedText: selPayload.selectedText,
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+          'Highlight text',
+        );
+      } else if (action === 'underline') {
+        onAddAnnotation(
+          {
+            id: crypto.randomUUID(),
+            pdfDocumentId,
+            pageNumber,
+            kind: 'underline',
+            colour: chosenColour,
+            opacity: 0.95,
+            bounds: computeUnionPdfRect(selPayload.rects),
+            payload: {
+              lines: selPayload.underlineLines,
+              strokeWidth: 1.5,
+              selectedText: selPayload.selectedText,
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+          'Underline text',
+        );
+      } else if (action === 'strikethrough') {
+        onAddAnnotation(
+          {
+            id: crypto.randomUUID(),
+            pdfDocumentId,
+            pageNumber,
+            kind: 'strikethrough',
+            colour: chosenColour,
+            opacity: 0.95,
+            bounds: computeUnionPdfRect(selPayload.rects),
+            payload: {
+              lines: selPayload.strikeLines,
+              strokeWidth: 1.5,
+              selectedText: selPayload.selectedText,
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+          'Strikethrough text',
+        );
+      } else {
+        const commentAnn: PdfAnnotation = {
+          id: crypto.randomUUID(),
+          pdfDocumentId,
+          pageNumber,
+          kind: 'comment',
+          colour: '#2253C8',
+          opacity: 1,
+          bounds: {
+            x: selPayload.anchorPdf.x - 10,
+            y: selPayload.anchorPdf.y - 10,
+            width: 20,
+            height: 20,
+          },
+          payload: {
+            anchorX: selPayload.anchorPdf.x,
+            anchorY: selPayload.anchorPdf.y,
+            text: '',
+            quote: selPayload.selectedText,
+            replies: [],
+            resolved: false,
+          },
+          createdAt: now,
+          updatedAt: now,
+        };
+        onAddAnnotation(commentAnn, 'Add comment');
+        onOpenComment(commentAnn);
+      }
+      window.getSelection()?.removeAllRanges();
+      setSelectionPopup(null);
+    },
+    [isReadOnly, onAddAnnotation, onOpenComment, pageNumber, pdfDocumentId, toolColour],
+  );
+
   const applySelectionAction = (action: 'highlight' | 'underline' | 'strikethrough' | 'comment') => {
     if (!selectionPopup || isReadOnly) return;
-    const now = Date.now();
-    if (action === 'highlight') {
-      onAddAnnotation(
-        {
-          id: crypto.randomUUID(),
-          pdfDocumentId,
-          pageNumber,
-          kind: 'highlight',
-          colour: toolColour === '#17233F' ? '#FFE14D' : toolColour,
-          opacity: 0.38,
-          bounds: computeUnionPdfRect(selectionPopup.rects),
-          payload: {
-            rects: selectionPopup.rects,
-            selectedText: selectionPopup.selectedText,
-          },
-          createdAt: now,
-          updatedAt: now,
-        },
-        'Highlight text',
-      );
-    } else if (action === 'underline') {
-      onAddAnnotation(
-        {
-          id: crypto.randomUUID(),
-          pdfDocumentId,
-          pageNumber,
-          kind: 'underline',
-          colour: toolColour,
-          opacity: 0.95,
-          bounds: computeUnionPdfRect(selectionPopup.rects),
-          payload: {
-            lines: selectionPopup.underlineLines,
-            strokeWidth: 1.5,
-            selectedText: selectionPopup.selectedText,
-          },
-          createdAt: now,
-          updatedAt: now,
-        },
-        'Underline text',
-      );
-    } else if (action === 'strikethrough') {
-      onAddAnnotation(
-        {
-          id: crypto.randomUUID(),
-          pdfDocumentId,
-          pageNumber,
-          kind: 'strikethrough',
-          colour: toolColour,
-          opacity: 0.95,
-          bounds: computeUnionPdfRect(selectionPopup.rects),
-          payload: {
-            lines: selectionPopup.strikeLines,
-            strokeWidth: 1.5,
-            selectedText: selectionPopup.selectedText,
-          },
-          createdAt: now,
-          updatedAt: now,
-        },
-        'Strikethrough text',
-      );
-    } else {
-      const commentAnn: PdfAnnotation = {
-        id: crypto.randomUUID(),
-        pdfDocumentId,
-        pageNumber,
-        kind: 'comment',
-        colour: '#2253C8',
-        opacity: 1,
-        bounds: {
-          x: selectionPopup.anchorPdf.x - 10,
-          y: selectionPopup.anchorPdf.y - 10,
-          width: 20,
-          height: 20,
-        },
-        payload: {
-          anchorX: selectionPopup.anchorPdf.x,
-          anchorY: selectionPopup.anchorPdf.y,
-          text: '',
-          quote: selectionPopup.selectedText,
-          replies: [],
-          resolved: false,
-        },
-        createdAt: now,
-        updatedAt: now,
-      };
-      onAddAnnotation(commentAnn, 'Add comment');
-      onOpenComment(commentAnn);
-    }
-    window.getSelection()?.removeAllRanges();
-    setSelectionPopup(null);
+    applySelectionPayloadAction(selectionPopup, action);
   };
+
+  const openPinEditor = useCallback(
+    (ann: PdfAnnotation) => {
+      if (ann.kind === 'sticky-note') {
+        setStickyDraft(String(ann.payload.text ?? ''));
+        setOpenStickyNoteId(ann.id);
+      } else {
+        onOpenComment(ann);
+      }
+    },
+    [onOpenComment],
+  );
+
+  const dispatchContextMenuAt = useCallback(
+    (clientX: number, clientY: number, source: ContextMenuInputSource) => {
+      if (!onOpenPageContextMenu || !containerRef.current) return;
+
+      // Cancel any live ink/lasso/eraser gesture without committing a dot or mark
+      if (interactionRef.current) {
+        interactionRef.current = null;
+        redrawAnnotations();
+      }
+
+      let hitAnnotation: PdfAnnotation | null = null;
+      if (viewportState) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const lx = Math.max(0, Math.min(rect.width, clientX - rect.left));
+        const ly = Math.max(0, Math.min(rect.height, clientY - rect.top));
+        const [px, py] = viewportState.convertToPdfPoint(lx, ly) as [number, number];
+        const tolPdf = Math.max(8, 12 / viewportState.scale);
+        hitAnnotation =
+          [...annotations]
+            .reverse()
+            .find((a) => hitTestPdfAnnotation(a, { x: px, y: py }, tolPdf)) ?? null;
+      }
+
+      const textSelection = hitAnnotation ? null : extractCurrentTextSelection();
+      if (hitAnnotation && !selectedAnnotationIds.includes(hitAnnotation.id)) {
+        onSelectAnnotationIds([hitAnnotation.id]);
+      }
+
+      onOpenPageContextMenu({
+        pageNumber,
+        x: clientX,
+        y: clientY,
+        source,
+        hitAnnotation,
+        textSelection,
+        applyTextAction: applySelectionPayloadAction,
+        openPinEditor,
+      });
+    },
+    [
+      annotations,
+      applySelectionPayloadAction,
+      extractCurrentTextSelection,
+      onOpenPageContextMenu,
+      onSelectAnnotationIds,
+      openPinEditor,
+      pageNumber,
+      redrawAnnotations,
+      selectedAnnotationIds,
+      viewportState,
+    ],
+  );
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => clearLongPress, [clearLongPress]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !onOpenPageContextMenu) return;
+    const onKeyboardContextMenu = (ev: Event) => {
+      const custom = ev as CustomEvent<KeyboardContextMenuDetail>;
+      if (custom.detail?.handled) return;
+      if (isNativeEditableContextTarget(ev.target)) return;
+      if (custom.detail) custom.detail.handled = true;
+      ev.preventDefault();
+      const rect = el.getBoundingClientRect();
+      dispatchContextMenuAt(
+        Math.round(rect.left + Math.min(rect.width / 2, 180)),
+        Math.round(rect.top + Math.min(rect.height / 2, 160)),
+        'keyboard',
+      );
+    };
+    el.addEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKeyboardContextMenu);
+    return () => el.removeEventListener(KEYBOARD_CONTEXT_MENU_EVENT, onKeyboardContextMenu);
+  }, [dispatchContextMenuAt, onOpenPageContextMenu]);
 
   // Drawing / Lasso / Eraser / Sticky Note / Comment pointer handlers
   const isCanvasOverlayInteractive =
@@ -764,8 +956,8 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
   };
 
   const handleOverlayPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (!isCanvasOverlayInteractive || !viewportState) return;
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.stopPropagation();
     e.preventDefault();
 
@@ -1062,6 +1254,58 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
     <div
       ref={setContainerNode}
       data-pdf-page={pageNumber}
+      tabIndex={-1}
+      onContextMenu={(e) => {
+        if (isNativeEditableContextTarget(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const nativeEvt = e.nativeEvent as PointerEvent;
+        const src: ContextMenuInputSource =
+          nativeEvt && 'pointerType' in nativeEvt && nativeEvt.pointerType === 'pen'
+            ? 'pen'
+            : 'mouse';
+        dispatchContextMenuAt(e.clientX, e.clientY, src);
+      }}
+      onPointerDownCapture={(e) => {
+        if (e.pointerType !== 'touch') return;
+        if (isNativeEditableContextTarget(e.target)) return;
+        activeTouchIdsRef.current.add(e.pointerId);
+        if (activeTouchIdsRef.current.size > 1) {
+          clearLongPress();
+          return;
+        }
+        clearLongPress();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const pointerId = e.pointerId;
+        longPressOriginRef.current = { x: startX, y: startY, pointerId };
+        longPressTimerRef.current = window.setTimeout(() => {
+          clearLongPress();
+          dispatchContextMenuAt(startX, startY, 'touch');
+        }, 500);
+      }}
+      onPointerMoveCapture={(e) => {
+        if (e.pointerType !== 'touch') return;
+        const origin = longPressOriginRef.current;
+        if (!origin || origin.pointerId !== e.pointerId) return;
+        if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8) {
+          clearLongPress();
+        }
+      }}
+      onPointerUpCapture={(e) => {
+        if (e.pointerType !== 'touch') return;
+        activeTouchIdsRef.current.delete(e.pointerId);
+        if (longPressOriginRef.current?.pointerId === e.pointerId) {
+          clearLongPress();
+        }
+      }}
+      onPointerCancelCapture={(e) => {
+        if (e.pointerType !== 'touch') return;
+        activeTouchIdsRef.current.delete(e.pointerId);
+        if (longPressOriginRef.current?.pointerId === e.pointerId) {
+          clearLongPress();
+        }
+      }}
       style={{
         width: `${pageCssSize.width}px`,
         height: `${pageCssSize.height}px`,

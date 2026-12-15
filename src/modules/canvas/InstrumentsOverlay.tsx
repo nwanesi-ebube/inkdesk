@@ -7,6 +7,11 @@ import type {
   ProtractorState,
   RulerState,
 } from '../../types/inkdesk';
+import {
+  isNativeEditableContextTarget,
+  isSecondaryOrBarrelPointerDown,
+  type ContextMenuInputSource,
+} from '../contextMenu';
 
 export interface RulerEdgeGeometry {
   topStart: Point2D;
@@ -126,6 +131,12 @@ interface InstrumentsOverlayProps {
     startAngleDeg: number,
     endAngleDeg: number,
   ) => void;
+  onOpenInstrumentContextMenu?: (
+    instrument: 'ruler' | 'protractor' | 'compass',
+    clientX: number,
+    clientY: number,
+    source: ContextMenuInputSource,
+  ) => void;
 }
 
 export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
@@ -139,6 +150,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
   onCompassChange,
   onDrawProtractorRay,
   onDrawCompassArc,
+  onOpenInstrumentContextMenu,
 }) => {
   // Local UI state for exact angle / ray inputs
   const [rulerAngleInput, setRulerAngleInput] = useState<string | null>(null);
@@ -169,6 +181,41 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
     sweepLastDeg?: number;
     sweepAccumDeg?: number;
   } | null>(null);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const scheduleInstrumentLongPress = (
+    instrument: 'ruler' | 'protractor' | 'compass',
+    e: React.PointerEvent,
+  ) => {
+    if (e.pointerType !== 'touch' || !onOpenInstrumentContextMenu) return;
+    clearLongPress();
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    longPressOriginRef.current = { x: clientX, y: clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressOriginRef.current = null;
+      dragRef.current = null;
+      setCompassSweep(null);
+      onOpenInstrumentContextMenu(instrument, clientX, clientY, 'touch');
+    }, 500);
+  };
+
+  const cancelLongPressIfMoved = (e: React.PointerEvent) => {
+    const orig = longPressOriginRef.current;
+    if (orig && Math.hypot(e.clientX - orig.x, e.clientY - orig.y) > 8) {
+      clearLongPress();
+    }
+  };
 
   const toPageDelta = (dxClient: number, dyClient: number) => ({
     dx: dxClient / zoom,
@@ -226,10 +273,19 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
             transform: `translate(-50%, -50%) rotate(${ruler.angleDeg}deg)`,
           }}
           className="pointer-events-auto absolute touch-none"
+          data-instrument="ruler"
+          onContextMenu={(e) => {
+            if (!onOpenInstrumentContextMenu || isNativeEditableContextTarget(e.target)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenInstrumentContextMenu('ruler', e.clientX, e.clientY, 'mouse');
+          }}
           onPointerDown={(e) => {
+            if (isSecondaryOrBarrelPointerDown(e)) return;
             if ((e.target as HTMLElement).closest('button, input, select')) return;
             e.stopPropagation();
             e.preventDefault();
+            scheduleInstrumentLongPress('ruler', e);
             e.currentTarget.setPointerCapture(e.pointerId);
             dragRef.current = {
               kind: 'ruler-move',
@@ -242,6 +298,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
             };
           }}
           onPointerMove={(e) => {
+            cancelLongPressIfMoved(e);
             const d = dragRef.current;
             if (!d || d.pointerId !== e.pointerId) return;
             e.stopPropagation();
@@ -263,6 +320,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
             }
           }}
           onPointerUp={(e) => {
+            clearLongPress();
             if (dragRef.current?.pointerId === e.pointerId) {
               dragRef.current = null;
               if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -271,6 +329,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
             }
           }}
           onPointerCancel={(e) => {
+            clearLongPress();
             if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
           }}
         >
@@ -344,6 +403,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
             title="Drag to rotate ruler (hold Shift for 15° steps)"
             aria-label="Rotate ruler"
             onPointerDown={(e) => {
+              if (isSecondaryOrBarrelPointerDown(e)) return;
               e.stopPropagation();
               e.preventDefault();
               const container = e.currentTarget.parentElement!;
@@ -436,10 +496,19 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               transformOrigin: `${protOx * zoom}px ${protOy * zoom}px`,
             }}
             className="pointer-events-auto absolute touch-none"
+            data-instrument="protractor"
+            onContextMenu={(e) => {
+              if (!onOpenInstrumentContextMenu || isNativeEditableContextTarget(e.target)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenInstrumentContextMenu('protractor', e.clientX, e.clientY, 'mouse');
+            }}
             onPointerDown={(e) => {
+              if (isSecondaryOrBarrelPointerDown(e)) return;
               if ((e.target as HTMLElement).closest('button, input, select')) return;
               e.stopPropagation();
               e.preventDefault();
+              scheduleInstrumentLongPress('protractor', e);
               e.currentTarget.setPointerCapture(e.pointerId);
               dragRef.current = {
                 kind: 'protractor-move',
@@ -452,6 +521,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               };
             }}
             onPointerMove={(e) => {
+              cancelLongPressIfMoved(e);
               const d = dragRef.current;
               if (!d || d.pointerId !== e.pointerId) return;
               e.stopPropagation();
@@ -486,6 +556,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               }
             }}
             onPointerUp={(e) => {
+              clearLongPress();
               if (dragRef.current?.pointerId === e.pointerId) {
                 dragRef.current = null;
                 if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -494,6 +565,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               }
             }}
             onPointerCancel={(e) => {
+              clearLongPress();
               if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
             }}
           >
@@ -595,6 +667,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
                 strokeWidth={1.5}
                 className="cursor-pointer"
                 onPointerDown={(e) => {
+                  if (isSecondaryOrBarrelPointerDown(e)) return;
                   e.stopPropagation();
                   e.preventDefault();
                   const container = e.currentTarget.closest('div')!;
@@ -618,6 +691,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               title="Rotate protractor"
               aria-label="Rotate protractor"
               onPointerDown={(e) => {
+                if (isSecondaryOrBarrelPointerDown(e)) return;
                 e.stopPropagation();
                 e.preventDefault();
                 const container = e.currentTarget.parentElement!;
@@ -814,10 +888,19 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
 
           {/* Center Pin Handle (drag to move compass center) */}
           <div
-            title="Drag to move compass center"
+            data-instrument="compass"
+            title="Drag to move compass center (right-click for options)"
+            onContextMenu={(e) => {
+              if (!onOpenInstrumentContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenInstrumentContextMenu('compass', e.clientX, e.clientY, 'mouse');
+            }}
             onPointerDown={(e) => {
+              if (isSecondaryOrBarrelPointerDown(e)) return;
               e.stopPropagation();
               e.preventDefault();
+              scheduleInstrumentLongPress('compass', e);
               e.currentTarget.setPointerCapture(e.pointerId);
               dragRef.current = {
                 kind: 'compass-move',
@@ -830,6 +913,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               };
             }}
             onPointerMove={(e) => {
+              cancelLongPressIfMoved(e);
               const d = dragRef.current;
               if (!d || d.pointerId !== e.pointerId || d.kind !== 'compass-move') return;
               e.stopPropagation();
@@ -841,8 +925,10 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               });
             }}
             onPointerUp={(e) => {
+              clearLongPress();
               if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
             }}
+            onPointerCancel={() => clearLongPress()}
             className="pointer-events-auto absolute top-0 left-0 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 cursor-move items-center justify-center rounded-full border-2 border-slate-900 bg-white shadow-md"
           >
             <div className="h-2.5 w-2.5 rounded-full bg-red-600" />
@@ -850,11 +936,20 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
 
           {/* Pencil Nib Handle (drag around center to draw arc or circle) */}
           <div
+            data-instrument="compass"
             title="Drag around center to sweep and draw an arc"
+            onContextMenu={(e) => {
+              if (!onOpenInstrumentContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenInstrumentContextMenu('compass', e.clientX, e.clientY, 'mouse');
+            }}
             onPointerDown={(e) => {
+              if (isSecondaryOrBarrelPointerDown(e)) return;
               if (isReadOnly) return;
               e.stopPropagation();
               e.preventDefault();
+              scheduleInstrumentLongPress('compass', e);
               e.currentTarget.setPointerCapture(e.pointerId);
               dragRef.current = {
                 kind: 'compass-sweep',
@@ -874,6 +969,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               });
             }}
             onPointerMove={(e) => {
+              cancelLongPressIfMoved(e);
               const d = dragRef.current;
               if (!d || d.pointerId !== e.pointerId || d.kind !== 'compass-sweep') return;
               e.stopPropagation();
@@ -892,6 +988,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               onCompassChange({ ...compass, armAngleDeg: rawDeg });
             }}
             onPointerUp={(e) => {
+              clearLongPress();
               const d = dragRef.current;
               if (!d || d.pointerId !== e.pointerId || d.kind !== 'compass-sweep') return;
               e.stopPropagation();
@@ -909,6 +1006,7 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
               }
             }}
             onPointerCancel={() => {
+              clearLongPress();
               dragRef.current = null;
               setCompassSweep(null);
             }}
@@ -923,6 +1021,13 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
 
           {/* Compass Control Bar */}
           <div
+            data-instrument="compass"
+            onContextMenu={(e) => {
+              if (!onOpenInstrumentContextMenu || isNativeEditableContextTarget(e.target)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenInstrumentContextMenu('compass', e.clientX, e.clientY, 'mouse');
+            }}
             onPointerDown={(e) => e.stopPropagation()}
             className="pointer-events-auto absolute top-6 left-0 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-slate-300 bg-white/95 px-2.5 py-1 text-[11px] whitespace-nowrap text-slate-800 shadow-md"
           >

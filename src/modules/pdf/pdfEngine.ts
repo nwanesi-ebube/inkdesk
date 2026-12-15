@@ -190,6 +190,7 @@ export async function registerPdfDocumentRecord(
     name,
     pageCount,
     viewerRotation: 0,
+    pageRotations: {},
     viewerZoom: 1,
     lastPage: 1,
     createdAt: now,
@@ -201,7 +202,9 @@ export async function registerPdfDocumentRecord(
 
 export async function updatePdfDocumentViewState(
   pdfDocumentId: string,
-  patch: Partial<Pick<PdfDocument, 'viewerRotation' | 'viewerZoom' | 'lastPage' | 'pageCount'>>,
+  patch: Partial<
+    Pick<PdfDocument, 'viewerRotation' | 'pageRotations' | 'viewerZoom' | 'lastPage' | 'pageCount'>
+  >,
 ): Promise<void> {
   await db.open();
   const existing = await db.pdfDocuments.get(pdfDocumentId);

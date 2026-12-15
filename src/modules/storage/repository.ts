@@ -14,6 +14,7 @@ import type {
   Page,
   PageElement,
   PaperConfig,
+  ReferenceVisibleGroups,
   Section,
   SplitLayoutConfig,
   TeachingDefaultsConfig,
@@ -39,6 +40,16 @@ export function setStorageAdapter(adapter: NotebookStorageAdapter): void {
   activeAdapter = adapter;
 }
 
+export function createDefaultReferenceVisibleGroups(): ReferenceVisibleGroups {
+  return {
+    fileTabs: true,
+    pageBar: true,
+    annotationTools: true,
+    searchBar: true,
+    thumbnails: true,
+  };
+}
+
 export function createDefaultSplitLayout(): SplitLayoutConfig {
   return {
     viewMode: 'board',
@@ -47,6 +58,9 @@ export function createDefaultSplitLayout(): SplitLayoutConfig {
     dividerRatio: 0.48,
     activePane: 'board',
     collapsedPane: 'none',
+    referenceToolsCollapsed: false,
+    referenceVisibleGroups: createDefaultReferenceVisibleGroups(),
+    referencePageLayout: 'continuous',
   };
 }
 
@@ -256,15 +270,30 @@ export function formatStorageError(err: unknown): string {
   return 'Could not save to browser storage. Keep this tab open and check your browser privacy settings.';
 }
 
+const yieldTick = () => new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+
 export const storageRepository = {
-  async loadWorkspace(): Promise<WorkspaceSnapshot> {
+  async loadWorkspace(
+    onProgress?: (percent: number, stage: string) => void,
+  ): Promise<WorkspaceSnapshot> {
+    onProgress?.(8, 'Opening browser storage…');
     await activeAdapter.open();
     await activeAdapter.saveMeta('schemaVersion', SCHEMA_VERSION);
 
+    onProgress?.(24, 'Loading notebooks & sections…');
     let notebooks = await activeAdapter.getAllNotebooks();
     let sections = await activeAdapter.getAllSections();
+    await yieldTick();
+
+    onProgress?.(48, 'Loading pages…');
     let pages = await activeAdapter.getAllPages();
+    await yieldTick();
+
+    onProgress?.(74, 'Loading ink strokes, text & media…');
     const elements = await activeAdapter.getAllElements();
+    await yieldTick();
+
+    onProgress?.(90, 'Restoring workspace preferences…');
     const storedSettings = await activeAdapter.getSettings();
     const defaults = createDefaultSettings();
     const resolvedSplitLayout: SplitLayoutConfig = {

@@ -6,6 +6,7 @@ import type {
   PageBreakElement,
   Point2D,
 } from '../../types/inkdesk';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface BookmarkItemProps {
   element: BookmarkElement;
@@ -64,6 +65,7 @@ export const BookmarkItem: React.FC<BookmarkItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);
@@ -202,6 +204,7 @@ export const PageBreakItem: React.FC<PageBreakItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);

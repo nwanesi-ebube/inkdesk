@@ -3,6 +3,7 @@ import { Download, FileWarning, GripHorizontal, Trash2 } from 'lucide-react';
 import type { ActiveCanvasTool, Point2D, PrintoutElement } from '../../types/inkdesk';
 import { renderPdfPageToDataUrl } from '../pdf/pdfEngine';
 import { triggerBlobDownload, useAssetResource } from '../storage/assetManager';
+import { isSecondaryOrBarrelPointerDown } from '../contextMenu';
 
 interface PrintoutItemProps {
   element: PrintoutElement;
@@ -80,6 +81,7 @@ export const PrintoutItem: React.FC<PrintoutItemProps> = ({
   const isInteractive = activeTool === 'select' || activeTool === 'text';
 
   const startDrag = (e: React.PointerEvent, kind: 'move' | 'resize-se') => {
+    if (isSecondaryOrBarrelPointerDown(e)) return;
     if (isReadOnly || !isInteractive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -149,6 +151,7 @@ export const PrintoutItem: React.FC<PrintoutItemProps> = ({
       ref={containerRef}
       data-object-id={element.id}
       onPointerDown={(e) => {
+        if (isSecondaryOrBarrelPointerDown(e)) return;
         if (!isInteractive) return;
         e.stopPropagation();
         onSelect(element.id, e.shiftKey);

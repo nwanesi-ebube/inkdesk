@@ -336,6 +336,7 @@ export interface PdfDocument {
   name: string;
   pageCount: number;
   viewerRotation?: number; // 0 | 90 | 180 | 270
+  pageRotations?: Record<number, number>; // per-page rotation offset (0 | 90 | 180 | 270)
   viewerZoom?: number;
   lastPage?: number;
   createdAt: number;
@@ -402,6 +403,15 @@ export interface CompassState {
 export type SplitViewMode = 'board' | 'reference' | 'split';
 export type SplitOrientation = 'horizontal' | 'vertical';
 export type ActiveSplitPane = 'board' | 'reference';
+export type ReferencePageLayout = 'continuous' | 'single';
+
+export interface ReferenceVisibleGroups {
+  fileTabs: boolean;
+  pageBar: boolean;
+  annotationTools: boolean;
+  searchBar: boolean;
+  thumbnails: boolean;
+}
 
 export interface SplitLayoutConfig {
   viewMode: SplitViewMode;
@@ -410,6 +420,9 @@ export interface SplitLayoutConfig {
   dividerRatio: number; // 0.2 .. 0.8 fraction allocated to the first pane
   activePane: ActiveSplitPane;
   collapsedPane: 'none' | 'board' | 'reference';
+  referenceToolsCollapsed?: boolean;
+  referenceVisibleGroups?: ReferenceVisibleGroups;
+  referencePageLayout?: ReferencePageLayout;
 }
 
 export interface LessonWorkspaceSnapshot {
@@ -471,7 +484,8 @@ export type ShortcutActionId =
   | 'exportModal'
   | 'printPage'
   | 'openSettings'
-  | 'teachingMode';
+  | 'teachingMode'
+  | 'toggleReferenceTools';
 
 export type KeyboardShortcutsMap = Record<ShortcutActionId, string>;
 

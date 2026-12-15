@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   Clock,
   Copy,
+  FilePenLine,
   FileText,
   FolderInput,
   FolderOpen,
   LayoutGrid,
   List,
+  MoreVertical,
   PanelLeftClose,
   Pencil,
   Plus,
@@ -25,6 +29,12 @@ import type {
   Section,
 } from '../../types/inkdesk';
 import { PageThumbnail } from './PageThumbnail';
+import {
+  isNativeEditableContextTarget,
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuInputSource,
+} from '../contextMenu';
 
 interface SidebarProps {
   open: boolean;
@@ -128,6 +138,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
+  // Unified right-click / 500ms long-press / 3-dot / keyboard context menu
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const sidebarRootRef = useRef<HTMLElement | null>(null);
+  const { activeMenu, openMenu, closeMenu } = useContextMenu();
+
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setIsMobileViewport(window.innerWidth < 768);
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !isMobileViewport) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !activeMenu) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeMenu, isMobileViewport, onClose, open]);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+  };
+
+  useEffect(() => () => clearLongPress(), []);
+
+  const handleRowTouchMove = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    const orig = touchOriginRef.current;
+    if (orig && touch && Math.hypot(touch.clientX - orig.x, touch.clientY - orig.y) > 8) {
+      clearLongPress();
+    }
+  };
+
+  const handleSelectPageItem = (pageId: string, jumpToContext?: boolean) => {
+    onSelectPage(pageId, jumpToContext);
+    if (isMobileViewport) {
+      onClose();
+    }
+  };
+
   const elementsByPage = useMemo(() => {
     const map = new Map<string, PageElement[]>();
     for (const el of elements) {
@@ -206,6 +268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const startEdit = (kind: 'notebook' | 'section' | 'page', id: string, value: string) => {
     if (isReadOnly) return;
+    closeMenu();
     setEditing({ kind, id, value });
   };
 
@@ -234,11 +297,275 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ? recentPages
         : sortedSectionPages;
 
+  const openContextAt = (
+    item:
+      | { kind: 'notebook'; notebook: Notebook; index: number }
+      | { kind: 'section'; section: Section; index: number }
+      | { kind: 'page'; page: Page; index: number },
+    clientX: number,
+    clientY: number,
+    source: ContextMenuInputSource = 'mouse',
+  ) => {
+    if (item.kind === 'notebook') {
+      const { notebook, index } = item;
+      const items: ContextMenuEntry[] = [
+        {
+          type: 'action',
+          id: 'nb-rename',
+          label: 'Rename notebook',
+          icon: <Pencil className="h-3.5 w-3.5" />,
+          disabled: isReadOnly,
+          onSelect: () => startEdit('notebook', notebook.id, notebook.title),
+        },
+        {
+          type: 'action',
+          id: 'nb-duplicate',
+          label: 'Duplicate notebook',
+          icon: <Copy className="h-3.5 w-3.5" />,
+          disabled: isReadOnly,
+          onSelect: () => onDuplicateNotebook(notebook.id),
+        },
+        {
+          type: 'action',
+          id: 'nb-up',
+          label: 'Move up',
+          icon: <ArrowUp className="h-3.5 w-3.5" />,
+          disabled: isReadOnly || index <= 0,
+          onSelect: () => {
+            if (index > 0) onReorderNotebooks(notebook.id, index - 1);
+          },
+        },
+        {
+          type: 'action',
+          id: 'nb-down',
+          label: 'Move down',
+          icon: <ArrowDown className="h-3.5 w-3.5" />,
+          disabled: isReadOnly || index >= notebooks.length - 1,
+          onSelect: () => {
+            if (index < notebooks.length - 1) onReorderNotebooks(notebook.id, index + 1);
+          },
+        },
+        { type: 'separator', id: 'nb-sep' },
+        {
+          type: 'action',
+          id: 'nb-delete',
+          label: 'Delete notebook…',
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          danger: true,
+          disabled: isReadOnly,
+          onSelect: () => onRequestDeleteNotebook(notebook),
+        },
+      ];
+      openMenu({
+        areaId: 'sidebar',
+        areaTitle: 'Sidebar',
+        subtitle: notebook.title,
+        x: clientX,
+        y: clientY,
+        source,
+        items,
+      });
+      return;
+    }
+
+    if (item.kind === 'section') {
+      const { section, index } = item;
+      const items: ContextMenuEntry[] = [
+        {
+          type: 'action',
+          id: 'sec-rename',
+          label: 'Rename section',
+          icon: <Pencil className="h-3.5 w-3.5" />,
+          disabled: isReadOnly,
+          onSelect: () => startEdit('section', section.id, section.title),
+        },
+        {
+          type: 'action',
+          id: 'sec-duplicate',
+          label: 'Duplicate section',
+          icon: <Copy className="h-3.5 w-3.5" />,
+          disabled: isReadOnly,
+          onSelect: () => onDuplicateSection(section.id),
+        },
+        {
+          type: 'action',
+          id: 'sec-up',
+          label: 'Move up',
+          icon: <ArrowUp className="h-3.5 w-3.5" />,
+          disabled: isReadOnly || index <= 0,
+          onSelect: () => {
+            if (index > 0) onReorderSections(section.id, index - 1);
+          },
+        },
+        {
+          type: 'action',
+          id: 'sec-down',
+          label: 'Move down',
+          icon: <ArrowDown className="h-3.5 w-3.5" />,
+          disabled: isReadOnly || index >= sections.length - 1,
+          onSelect: () => {
+            if (index < sections.length - 1) onReorderSections(section.id, index + 1);
+          },
+        },
+        { type: 'separator', id: 'sec-sep' },
+        {
+          type: 'action',
+          id: 'sec-delete',
+          label: 'Delete section…',
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          danger: true,
+          disabled: isReadOnly,
+          onSelect: () => onRequestDeleteSection(section),
+        },
+      ];
+      openMenu({
+        areaId: 'sidebar',
+        areaTitle: 'Sidebar',
+        subtitle: section.title,
+        x: clientX,
+        y: clientY,
+        source,
+        items,
+      });
+      return;
+    }
+
+    const { page, index } = item;
+    const canMoveOrder = !trimmedQuery && filterTab === 'section' && sortBy === 'custom';
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'action',
+        id: 'pg-rename',
+        label: 'Rename page',
+        icon: <Pencil className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => startEdit('page', page.id, page.title),
+      },
+      {
+        type: 'action',
+        id: 'pg-desc',
+        label: 'Edit description…',
+        icon: <FilePenLine className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onEditPageDescription(page),
+      },
+      {
+        type: 'action',
+        id: 'pg-duplicate',
+        label: 'Duplicate',
+        icon: <Copy className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onDuplicatePage(page.id),
+      },
+      {
+        type: 'action',
+        id: 'pg-favourite',
+        label: page.favourite ? 'Unfavourite' : 'Favourite',
+        icon: (
+          <Star
+            className="h-3.5 w-3.5 text-amber-500"
+            fill={page.favourite ? 'currentColor' : 'none'}
+          />
+        ),
+        disabled: isReadOnly,
+        onSelect: () => onToggleFavouritePage(page.id),
+      },
+      {
+        type: 'action',
+        id: 'pg-move-sec',
+        label: 'Move to section…',
+        icon: <FolderInput className="h-3.5 w-3.5" />,
+        disabled: isReadOnly,
+        onSelect: () => onOpenMovePageModal(page),
+      },
+      ...(canMoveOrder
+        ? [
+            {
+              type: 'action' as const,
+              id: 'pg-up',
+              label: 'Move up',
+              icon: <ArrowUp className="h-3.5 w-3.5" />,
+              disabled: isReadOnly || index <= 0,
+              onSelect: () => {
+                if (index > 0) onReorderPage(page.id, index - 1);
+              },
+            },
+            {
+              type: 'action' as const,
+              id: 'pg-down',
+              label: 'Move down',
+              icon: <ArrowDown className="h-3.5 w-3.5" />,
+              disabled: isReadOnly || index >= displayedPages.length - 1,
+              onSelect: () => {
+                if (index < displayedPages.length - 1) onReorderPage(page.id, index + 1);
+              },
+            },
+          ]
+        : []),
+      { type: 'separator', id: 'pg-sep' },
+      {
+        type: 'action',
+        id: 'pg-delete',
+        label: 'Delete page…',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        disabled: isReadOnly,
+        onSelect: () => onRequestDeletePage(page),
+      },
+    ];
+    openMenu({
+      areaId: 'sidebar',
+      areaTitle: 'Sidebar',
+      subtitle: page.title,
+      x: clientX,
+      y: clientY,
+      source,
+      items,
+    });
+  };
+
   return (
-    <aside
-      aria-label="Notebooks, sections, and pages"
-      className="flex h-full w-72 shrink-0 flex-col border-r border-[var(--ink-border)] bg-[var(--ink-surface)] text-sm text-[var(--ink-text)]"
-    >
+    <>
+      {isMobileViewport && (
+        <div
+          aria-hidden="true"
+          onClick={onClose}
+          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] md:hidden"
+        />
+      )}
+      <aside
+        ref={sidebarRootRef}
+        data-context-area="sidebar"
+        aria-label="Notebooks, sections, and pages"
+        role={isMobileViewport ? 'dialog' : undefined}
+        aria-modal={isMobileViewport ? true : undefined}
+        onKeyDownCapture={(e) => {
+          if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+            if (isNativeEditableContextTarget(e.target)) return;
+            const rowEl = (e.target as HTMLElement | null)?.closest?.('[data-sidebar-row]') as
+              | HTMLElement
+              | null;
+            if (!rowEl) return;
+            const kind = rowEl.dataset.sidebarKind as 'notebook' | 'section' | 'page' | undefined;
+            const id = rowEl.dataset.sidebarId;
+            if (!kind || !id) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const r = rowEl.getBoundingClientRect();
+            if (kind === 'notebook') {
+              const index = notebooks.findIndex((n) => n.id === id);
+              if (index >= 0) openContextAt({ kind: 'notebook', notebook: notebooks[index], index }, r.left + 20, r.bottom, 'keyboard');
+            } else if (kind === 'section') {
+              const index = sections.findIndex((s) => s.id === id);
+              if (index >= 0) openContextAt({ kind: 'section', section: sections[index], index }, r.left + 20, r.bottom, 'keyboard');
+            } else {
+              const index = displayedPages.findIndex((p) => p.id === id);
+              if (index >= 0) openContextAt({ kind: 'page', page: displayedPages[index], index }, r.left + 20, r.bottom, 'keyboard');
+            }
+          }
+        }}
+        className="fixed inset-y-0 left-0 z-50 flex h-full w-[min(86vw,320px)] shrink-0 flex-col border-r border-[var(--ink-border)] bg-[var(--ink-surface)] text-sm text-[var(--ink-text)] shadow-2xl md:static md:z-auto md:w-72 md:shadow-none"
+      >
       {/* Sidebar header */}
       <div className="flex items-center justify-between border-b border-[var(--ink-border)] px-3 py-2">
         <span className="text-xs font-semibold tracking-wide text-[var(--ink-text-muted)]">
@@ -251,7 +578,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={thumbnailsVisible ? 'Switch to list view' : 'Show page thumbnails'}
             aria-label={thumbnailsVisible ? 'Switch to list view' : 'Show page thumbnails'}
             aria-pressed={thumbnailsVisible}
-            className={`flex h-7 w-7 items-center justify-center rounded ${
+            className={`ink-touch-btn flex h-7 w-7 items-center justify-center rounded ${
               thumbnailsVisible
                 ? 'bg-[var(--ink-accent)]/12 text-[var(--ink-accent)]'
                 : 'text-[var(--ink-text-muted)] hover:bg-black/5 dark:hover:bg-white/10 hover:text-[var(--ink-text)]'
@@ -264,7 +591,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onClose}
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
-            className="flex h-7 w-7 items-center justify-center rounded text-[var(--ink-text-muted)] hover:bg-black/5 dark:hover:bg-white/10 hover:text-[var(--ink-text)] focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
+            className="ink-touch-btn flex h-7 w-7 items-center justify-center rounded text-[var(--ink-text-muted)] hover:bg-black/5 dark:hover:bg-white/10 hover:text-[var(--ink-text)] focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)]"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
@@ -351,7 +678,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         setDragPayload(null);
                         setDragOverKey(null);
                       }}
-                      className={`group flex items-center gap-2 rounded-md ${rowPad} ${
+                      data-sidebar-row="true"
+                      data-sidebar-kind="notebook"
+                      data-sidebar-id={nb.id}
+                      onContextMenu={(e) => {
+                        if (isNativeEditableContextTarget(e.target)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openContextAt({ kind: 'notebook', notebook: nb, index }, e.clientX, e.clientY, 'mouse');
+                      }}
+                      onTouchStart={(e) => {
+                        const touch = e.touches[0];
+                        if (!touch) return;
+                        clearLongPress();
+                        touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          touchOriginRef.current = null;
+                          openContextAt(
+                            { kind: 'notebook', notebook: nb, index },
+                            touch.clientX,
+                            touch.clientY,
+                            'touch',
+                          );
+                        }, 500);
+                      }}
+                      onTouchEnd={clearLongPress}
+                      onTouchCancel={clearLongPress}
+                      onTouchMove={handleRowTouchMove}
+                      className={`ink-touch-row group flex items-center gap-2 rounded-md ${rowPad} ${
                         active
                           ? 'bg-[var(--ink-accent)]/12 text-[var(--ink-accent)] font-semibold'
                           : 'hover:bg-black/5 dark:hover:bg-white/5'
@@ -369,26 +723,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             if (e.key === 'Enter') commitEdit();
                             if (e.key === 'Escape') setEditing(null);
                           }}
-                          className="min-w-0 flex-1 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none"
+                          className="min-w-0 flex-1 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)]"
                         />
                       ) : (
                         <button
                           type="button"
                           onClick={() => onSelectNotebook(nb.id)}
                           onDoubleClick={() => startEdit('notebook', nb.id, nb.title)}
-                          className="min-w-0 flex-1 truncate text-left text-xs"
+                          className="min-w-0 flex-1 truncate py-1 text-left text-xs"
                         >
                           {nb.title}
                         </button>
                       )}
                       {!isReadOnly && !isEditing && (
-                        <div className="flex shrink-0 items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-90">
                           <button
                             type="button"
                             onClick={() => onDuplicateNotebook(nb.id)}
                             title={`Duplicate ${nb.title}`}
                             aria-label={`Duplicate ${nb.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Copy className="h-3 w-3" />
                           </button>
@@ -397,7 +751,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => startEdit('notebook', nb.id, nb.title)}
                             title={`Rename ${nb.title}`}
                             aria-label={`Rename ${nb.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -406,9 +760,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => onRequestDeleteNotebook(nb)}
                             title={`Delete ${nb.title}`}
                             aria-label={`Delete ${nb.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
                           >
                             <Trash2 className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              openContextAt({ kind: 'notebook', notebook: nb, index }, rect.left, rect.bottom);
+                            }}
+                            title={`More actions for ${nb.title}`}
+                            aria-label={`More actions for ${nb.title}`}
+                            className="rounded p-1.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                          >
+                            <MoreVertical className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
@@ -475,7 +841,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         setDragPayload(null);
                         setDragOverKey(null);
                       }}
-                      className={`group flex items-center gap-2 rounded-md ${rowPad} ${
+                      data-sidebar-row="true"
+                      data-sidebar-kind="section"
+                      data-sidebar-id={sec.id}
+                      onContextMenu={(e) => {
+                        if (isNativeEditableContextTarget(e.target)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openContextAt({ kind: 'section', section: sec, index }, e.clientX, e.clientY, 'mouse');
+                      }}
+                      onTouchStart={(e) => {
+                        const touch = e.touches[0];
+                        if (!touch) return;
+                        clearLongPress();
+                        touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          touchOriginRef.current = null;
+                          openContextAt(
+                            { kind: 'section', section: sec, index },
+                            touch.clientX,
+                            touch.clientY,
+                            'touch',
+                          );
+                        }, 500);
+                      }}
+                      onTouchEnd={clearLongPress}
+                      onTouchCancel={clearLongPress}
+                      onTouchMove={handleRowTouchMove}
+                      className={`ink-touch-row group flex items-center gap-2 rounded-md ${rowPad} ${
                         active
                           ? 'bg-[var(--ink-accent)]/12 text-[var(--ink-accent)] font-semibold'
                           : 'hover:bg-black/5 dark:hover:bg-white/5'
@@ -493,7 +886,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             if (e.key === 'Enter') commitEdit();
                             if (e.key === 'Escape') setEditing(null);
                           }}
-                          className="min-w-0 flex-1 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none"
+                          className="min-w-0 flex-1 rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)]"
                         />
                       ) : (
                         <button
@@ -504,19 +897,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }}
                           onDoubleClick={() => startEdit('section', sec.id, sec.title)}
                           title="Click to open section, or drop a page here to move it"
-                          className="min-w-0 flex-1 truncate text-left text-xs"
+                          className="min-w-0 flex-1 truncate py-1 text-left text-xs"
                         >
                           {sec.title}
                         </button>
                       )}
                       {!isReadOnly && !isEditing && (
-                        <div className="flex shrink-0 items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-90">
                           <button
                             type="button"
                             onClick={() => onDuplicateSection(sec.id)}
                             title={`Duplicate ${sec.title}`}
                             aria-label={`Duplicate ${sec.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Copy className="h-3 w-3" />
                           </button>
@@ -525,7 +918,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => startEdit('section', sec.id, sec.title)}
                             title={`Rename ${sec.title}`}
                             aria-label={`Rename ${sec.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -534,9 +927,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => onRequestDeleteSection(sec)}
                             title={`Delete ${sec.title}`}
                             aria-label={`Delete ${sec.title}`}
-                            className="rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
+                            className="hidden sm:inline-flex rounded p-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
                           >
                             <Trash2 className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              openContextAt({ kind: 'section', section: sec, index }, rect.left, rect.bottom);
+                            }}
+                            title={`More actions for ${sec.title}`}
+                            aria-label={`More actions for ${sec.title}`}
+                            className="rounded p-1.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                          >
+                            <MoreVertical className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
@@ -673,6 +1078,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setDragPayload(null);
                       setDragOverKey(null);
                     }}
+                    data-sidebar-row="true"
+                    data-sidebar-kind="page"
+                    data-sidebar-id={page.id}
+                    onContextMenu={(e) => {
+                      if (isNativeEditableContextTarget(e.target)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openContextAt({ kind: 'page', page, index }, e.clientX, e.clientY, 'mouse');
+                    }}
+                    onTouchStart={(e) => {
+                      const touch = e.touches[0];
+                      if (!touch) return;
+                      clearLongPress();
+                      touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        touchOriginRef.current = null;
+                        openContextAt({ kind: 'page', page, index }, touch.clientX, touch.clientY, 'touch');
+                      }, 500);
+                    }}
+                    onTouchEnd={clearLongPress}
+                    onTouchCancel={clearLongPress}
+                    onTouchMove={handleRowTouchMove}
                     className={`group relative flex flex-col items-center rounded-lg border p-1.5 text-center transition-colors ${
                       active
                         ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10'
@@ -681,7 +1108,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectPage(page.id)}
+                      onClick={() => handleSelectPageItem(page.id)}
                       className="flex flex-col items-center"
                     >
                       <PageThumbnail
@@ -699,10 +1126,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       disabled={isReadOnly}
                       onClick={() => onToggleFavouritePage(page.id)}
                       aria-label={page.favourite ? 'Remove favourite' : 'Mark favourite'}
-                      className={`absolute top-2 right-2 rounded bg-[var(--ink-surface)]/85 p-0.5 ${
+                      className={`absolute top-2 right-2 rounded bg-[var(--ink-surface)]/85 p-1 ${
                         page.favourite
                           ? 'text-amber-500'
-                          : 'text-[var(--ink-text-muted)] opacity-0 group-hover:opacity-100'
+                          : 'text-[var(--ink-text-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-90'
                       }`}
                     >
                       <Star className="h-3 w-3" fill={page.favourite ? 'currentColor' : 'none'} />
@@ -750,13 +1177,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setDragPayload(null);
                       setDragOverKey(null);
                     }}
-                    className={`group flex items-start gap-1.5 rounded-md ${rowPad} ${
+                    data-sidebar-row="true"
+                    data-sidebar-kind="page"
+                    data-sidebar-id={page.id}
+                    onContextMenu={(e) => {
+                      if (isNativeEditableContextTarget(e.target)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openContextAt({ kind: 'page', page, index }, e.clientX, e.clientY, 'mouse');
+                    }}
+                    onTouchStart={(e) => {
+                      const touch = e.touches[0];
+                      if (!touch) return;
+                      clearLongPress();
+                      touchOriginRef.current = { x: touch.clientX, y: touch.clientY };
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        touchOriginRef.current = null;
+                        openContextAt({ kind: 'page', page, index }, touch.clientX, touch.clientY, 'touch');
+                      }, 500);
+                    }}
+                    onTouchEnd={clearLongPress}
+                    onTouchCancel={clearLongPress}
+                    onTouchMove={handleRowTouchMove}
+                    className={`ink-touch-row group flex items-start gap-1.5 rounded-md ${rowPad} ${
                       active
                         ? 'bg-[var(--ink-accent)]/12 text-[var(--ink-accent)] font-semibold'
                         : 'hover:bg-black/5 dark:hover:bg-white/5'
                     } ${isDragTarget ? 'ring-2 ring-[var(--ink-accent)]' : ''}`}
                   >
-                    <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <FileText className="mt-1 h-3.5 w-3.5 shrink-0" />
                     <div className="min-w-0 flex-1">
                       {isEditing ? (
                         <input
@@ -769,14 +1218,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             if (e.key === 'Enter') commitEdit();
                             if (e.key === 'Escape') setEditing(null);
                           }}
-                          className="w-full rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none"
+                          className="w-full rounded border border-[var(--ink-accent)] bg-[var(--ink-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)]"
                         />
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onSelectPage(page.id, showBreadcrumb)}
+                          onClick={() => handleSelectPageItem(page.id, showBreadcrumb)}
                           onDoubleClick={() => startEdit('page', page.id, page.title)}
-                          className="w-full truncate text-left text-xs"
+                          className="w-full truncate py-0.5 text-left text-xs"
                         >
                           {page.title}
                         </button>
@@ -813,21 +1262,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={() => onToggleFavouritePage(page.id)}
                           title={page.favourite ? 'Remove from favourites' : 'Add to favourites'}
                           aria-label={page.favourite ? 'Remove from favourites' : 'Add to favourites'}
-                          className={`rounded p-0.5 ${
+                          className={`rounded p-1 ${
                             page.favourite
                               ? 'text-amber-500 opacity-100'
-                              : 'text-[var(--ink-text-muted)] opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                              : 'text-[var(--ink-text-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-85'
                           }`}
                         >
                           <Star className="h-3 w-3" fill={page.favourite ? 'currentColor' : 'none'} />
                         </button>
-                        <div className="flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                        <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-90">
                           <button
                             type="button"
                             onClick={() => onEditPageDescription(page)}
                             title="Edit description"
                             aria-label={`Edit description for ${page.title}`}
-                            className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -836,7 +1285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => onOpenMovePageModal(page)}
                             title="Move to section…"
                             aria-label={`Move ${page.title} to another section`}
-                            className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <FolderInput className="h-3 w-3" />
                           </button>
@@ -845,7 +1294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => onDuplicatePage(page.id)}
                             title={`Duplicate ${page.title}`}
                             aria-label={`Duplicate ${page.title}`}
-                            className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                            className="hidden sm:inline-flex rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
                           >
                             <Copy className="h-3 w-3" />
                           </button>
@@ -854,9 +1303,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onClick={() => onRequestDeletePage(page)}
                             title={`Delete ${page.title}`}
                             aria-label={`Delete ${page.title}`}
-                            className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
+                            className="hidden sm:inline-flex rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
                           >
                             <Trash2 className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              openContextAt({ kind: 'page', page, index }, rect.left, rect.bottom);
+                            }}
+                            title={`More actions for ${page.title}`}
+                            aria-label={`More actions for ${page.title}`}
+                            className="rounded p-1.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                          >
+                            <MoreVertical className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </div>
@@ -869,5 +1330,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
     </aside>
+    </>
   );
 };
