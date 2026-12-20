@@ -6,12 +6,14 @@ import './index.css';
 if (import.meta.env.PROD) {
   registerSW({immediate: true});
 } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  // Clean up any stale dev-mode service worker that could cache old HTML/modules in preview.
+  // Clean up any stale dev-mode service worker and precache entries that could serve old HTML in preview.
   navigator.serviceWorker
     .getRegistrations()
     .then((regs) => {
       regs.forEach((reg) => {
-        if (reg.active?.scriptURL.includes('dev-sw') || reg.installing?.scriptURL.includes('dev-sw') || reg.waiting?.scriptURL.includes('dev-sw')) {
+        const scriptUrl =
+          reg.active?.scriptURL ?? reg.installing?.scriptURL ?? reg.waiting?.scriptURL ?? '';
+        if (scriptUrl.includes('dev-sw')) {
           void reg.unregister();
         }
       });
@@ -19,6 +21,20 @@ if (import.meta.env.PROD) {
     .catch(() => {
       // Ignore environments where serviceWorker access is blocked in iframes.
     });
+  if (typeof caches !== 'undefined') {
+    caches
+      .keys()
+      .then((keys) => {
+        keys.forEach((key) => {
+          if (key.includes('workbox') || key.includes('precache')) {
+            void caches.delete(key);
+          }
+        });
+      })
+      .catch(() => {
+        // Ignore cache access errors.
+      });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

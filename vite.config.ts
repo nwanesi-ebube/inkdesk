@@ -10,6 +10,42 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'dev-sw-recovery',
+        apply: 'serve',
+        enforce: 'pre',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = req.url?.split('?')[0] ?? '';
+            if (url === '/@vite-plugin-pwa/pwa-entry-point-loaded') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end('export default function registerDevSW() {}\n');
+              return;
+            }
+            if (url === '/dev-sw.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(
+                `self.addEventListener('install', () => self.skipWaiting());\n` +
+                  `self.addEventListener('activate', (e) => {\n` +
+                  `  e.waitUntil((async () => {\n` +
+                  `    const keys = await caches.keys();\n` +
+                  `    await Promise.all(keys.map((k) => caches.delete(k)));\n` +
+                  `    await self.registration.unregister();\n` +
+                  `    const clients = await self.clients.matchAll({ type: 'window' });\n` +
+                  `    for (const c of clients) c.navigate(c.url);\n` +
+                  `  })());\n` +
+                  `});\n`,
+              );
+              return;
+            }
+            next();
+          });
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
