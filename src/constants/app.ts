@@ -55,14 +55,132 @@ export const ERASER_SIZE_PRESETS = [
 ] as const;
 
 export const PEN_STYLE_OPTIONS = [
-  { id: 'ballpoint', label: 'Ballpoint', description: 'Balanced everyday writing pen' },
-  { id: 'fountain', label: 'Fountain', description: 'Expressive pressure & subtle nib flare' },
-  { id: 'fineliner', label: 'Fineliner', description: 'Uniform crisp technical line' },
-  { id: 'brush', label: 'Brush', description: 'Soft dynamic strokes with wide pressure range' },
-  { id: 'pencil', label: 'Pencil', description: 'Textured graphite grain' },
-  { id: 'calligraphy', label: 'Calligraphy', description: 'Angled chisel nib ribbon' },
-  { id: 'custom', label: 'Custom', description: 'Tuned to your custom sliders' },
+  { id: 'ballpoint', label: 'Ballpoint', description: 'Even everyday writing line with light pressure' },
+  { id: 'fountain', label: 'Fountain', description: 'Pressure & speed width with ink bloom and taper' },
+  { id: 'fineliner', label: 'Fineliner', description: 'Very thin, uniform, crisp technical line' },
+  { id: 'gel', label: 'Gel', description: 'Smooth bold vivid ink with rounded ends' },
+  { id: 'brush', label: 'Brush', description: 'Strong pressure range with long pointed taper' },
+  { id: 'calligraphy', label: 'Calligraphy', description: 'Flat nib at adjustable angle (default 45°)' },
+  { id: 'pencil', label: 'Pencil', description: 'Grainy graphite with pressure opacity and tilt width' },
+  { id: 'custom', label: 'Custom', description: 'Tuned to your custom width, taper & texture sliders' },
 ] as const;
+
+export const PEN_ICON_STYLE_OPTIONS = [
+  { id: 'gallery', label: 'Pen gallery', description: 'Illustrated upright pens showing colour & nib size' },
+  { id: 'outline', label: 'Outline icons', description: 'Clean compact outline tool icons' },
+  { id: 'dots', label: 'Tip-and-colour dots', description: 'Minimal circular colour & tip previews' },
+] as const;
+
+export const PRESSURE_FEEL_OPTIONS = [
+  { id: 'soft', label: 'Soft', description: 'Light touch reaches thick ink quickly' },
+  { id: 'medium', label: 'Medium', description: 'Balanced natural stylus curve' },
+  { id: 'firm', label: 'Firm', description: 'Press harder for bold line variation' },
+] as const;
+
+export const DEFAULT_CUSTOM_PEN = {
+  minWidthFactor: 0.35,
+  maxWidthFactor: 1.85,
+  pressureResponse: 0.75,
+  taper: 0.35,
+  opacity: 0.95,
+  smoothing: 0.5,
+  texture: 'none' as const,
+};
+
+export const DEFAULT_PEN_SLOTS = [
+  {
+    id: 'slot-ballpoint',
+    name: 'Ballpoint',
+    tool: 'ballpoint' as const,
+    colour: '#17233F',
+    width: 3.0,
+    opacity: 1,
+    pressureSensitivity: 0.45,
+    smoothing: 0.5,
+  },
+  {
+    id: 'slot-fountain',
+    name: 'Fountain',
+    tool: 'fountain' as const,
+    colour: '#2253C8',
+    width: 3.8,
+    opacity: 1,
+    pressureSensitivity: 0.85,
+    smoothing: 0.62,
+  },
+  {
+    id: 'slot-fineliner',
+    name: 'Fineliner',
+    tool: 'fineliner' as const,
+    colour: '#C22F2F',
+    width: 1.8,
+    opacity: 1,
+    pressureSensitivity: 0,
+    smoothing: 0.35,
+  },
+  {
+    id: 'slot-gel',
+    name: 'Gel',
+    tool: 'gel' as const,
+    colour: '#1B7A43',
+    width: 4.0,
+    opacity: 1,
+    pressureSensitivity: 0.2,
+    smoothing: 0.55,
+  },
+  {
+    id: 'slot-brush',
+    name: 'Brush',
+    tool: 'brush' as const,
+    colour: '#6E35B8',
+    width: 6.5,
+    opacity: 1,
+    pressureSensitivity: 0.98,
+    smoothing: 0.68,
+  },
+  {
+    id: 'slot-calligraphy',
+    name: 'Calligraphy',
+    tool: 'calligraphy' as const,
+    colour: '#17233F',
+    width: 7.0,
+    opacity: 1,
+    nibAngleDeg: 45,
+    pressureSensitivity: 0.5,
+    smoothing: 0.58,
+  },
+  {
+    id: 'slot-pencil',
+    name: 'Pencil',
+    tool: 'pencil' as const,
+    colour: '#475569',
+    width: 4.2,
+    opacity: 0.85,
+    pressureSensitivity: 0.9,
+    smoothing: 0.3,
+  },
+  {
+    id: 'slot-highlighter',
+    name: 'Highlighter',
+    tool: 'highlighter' as const,
+    colour: '#FFE14D',
+    width: 20,
+    opacity: 0.38,
+    pressureSensitivity: 0,
+    smoothing: 0.4,
+  },
+  {
+    id: 'slot-custom',
+    name: 'Custom',
+    tool: 'custom' as const,
+    colour: '#B45309',
+    width: 4.4,
+    opacity: 0.95,
+    pressureSensitivity: 0.75,
+    smoothing: 0.5,
+    custom: { ...DEFAULT_CUSTOM_PEN },
+  },
+];
 
 export const SHAPE_TOOL_OPTIONS = [
   { id: 'line', label: 'Line' },

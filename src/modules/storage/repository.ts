@@ -1,6 +1,8 @@
 import {
   DAY1_PEN_COLOURS,
   DAY1_PEN_WIDTHS,
+  DEFAULT_CUSTOM_PEN,
+  DEFAULT_PEN_SLOTS,
   ERASER_SIZE_PRESETS,
   HIGHLIGHTER_COLOURS,
   HIGHLIGHTER_WIDTH_PRESETS,
@@ -138,6 +140,16 @@ export function createDefaultSettings(): AppSettings {
     shapeRecognition: true,
     fingerAction: 'draw',
     penOnlyMode: false,
+    penIconStyle: 'gallery',
+    pressureFeel: 'medium',
+    performanceMode: false,
+    calligraphyNibAngleDeg: 45,
+    customPen: { ...DEFAULT_CUSTOM_PEN },
+    penSlots: DEFAULT_PEN_SLOTS.map((slot) => ({
+      ...slot,
+      custom: slot.custom ? { ...slot.custom } : undefined,
+    })),
+    activePenSlotId: 'slot-ballpoint',
     favouritePens: [
       {
         id: 'fav-ballpoint-navy',

@@ -6,6 +6,7 @@ import type {
   BookmarkElement,
   CompassState,
   ConnectorEndpointAnchor,
+  CustomPenSettings,
   EquationElement,
   EraserMode,
   EraserTarget,
@@ -18,6 +19,7 @@ import type {
   PageViewportState,
   PenToolKind,
   Point2D,
+  PressureFeel,
   PrintoutElement,
   ProtractorState,
   RulerState,
@@ -30,15 +32,22 @@ import type {
   TextElement,
 } from '../../types/inkdesk';
 import { applyEraserSegment } from '../ink/eraserEngine';
+import { inkDiagnostics } from '../ink/inkDiagnostics';
 import {
+  appendStrokeToCanvas,
   buildStrokeElement,
+  drawBufferIncrementalSegment,
   drawPaperBackground,
   getPageDimensions,
   isDarkColour,
+  isIncrementalSegmentTool,
   renderPageElementsVisible,
   renderSingleStroke,
+  warmInkResources,
   type VisiblePageBounds,
 } from '../ink/inkRenderer';
+import { OneEuroFilter2D, applyPressureFeelCurve } from '../ink/oneEuroFilter';
+import { StrokePointBuffer } from '../ink/strokeBuffer';
 import {
   type AlignmentGuideLine,
   type BoundingBox,
@@ -125,6 +134,10 @@ interface PageCanvasProps {
   compass: CompassState;
   fingerAction: FingerAction;
   penOnlyMode: boolean;
+  pressureFeel?: PressureFeel;
+  performanceMode?: boolean;
+  calligraphyNibAngleDeg?: number;
+  customPen?: CustomPenSettings;
   viewport: PageViewportState;
   isReadOnly: boolean;
   onSelectIds: (ids: string[]) => void;
@@ -211,6 +224,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   compass,
   fingerAction,
   penOnlyMode,
+  pressureFeel = 'medium',
+  performanceMode = false,
+  calligraphyNibAngleDeg = 45,
+  customPen,
   viewport,
   isReadOnly,
   onSelectIds,
@@ -288,7 +305,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const activePointerIdRef = useRef<number | null>(null);
   const activeInputTypeRef = useRef<StrokeInputType>('mouse');
   const activeStrokeToolRef = useRef<PenToolKind>('ballpoint');
-  const activePointsRef = useRef<StrokePoint[]>([]);
+  const activeStrokeBufferRef = useRef<StrokePointBuffer>(new StrokePointBuffer(4096));
+  const oneEuroFilterRef = useRef<OneEuroFilter2D>(new OneEuroFilter2D());
+  const predictedPointsRef = useRef<Point2D[]>([]);
+  const lastDrawnBufferIdxRef = useRef<number>(0);
+  const lastDrawHadIncrementalBaseRef = useRef<boolean>(false);
+  const lastCommittedRawCountRef = useRef<number>(0);
+  const liveCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const cachedWrapperRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const cachedScrollerRectRef = useRef<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const isPenDownSurfaceRef = useRef<boolean>(false);
+  const lastElementsSnapshotRef = useRef<PageElement[]>(elements);
+  const pendingAppendedStrokeIdsRef = useRef<Set<string>>(new Set());
+  const lastRenderedPageIdRef = useRef<string>(page.id);
+  const lastRenderedZoomRef = useRef<number>(zoom);
+  const lastRenderedPerfModeRef = useRef<boolean>(performanceMode);
+  const lastPointerEventTimeRef = useRef<number>(0);
   const lastErasePtRef = useRef<Point2D | null>(null);
   const workingElementsRef = useRef<PageElement[]>(elements);
   const baselineElementsRef = useRef<PageElement[]>(elements);
@@ -552,14 +584,66 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitContentSignal]);
 
+  const refreshCachedRects = useCallback(() => {
+    const wrapper = pageWrapperRef.current;
+    const scroller = scrollRef.current;
+    if (wrapper) {
+      const r = wrapper.getBoundingClientRect();
+      cachedWrapperRectRef.current = { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+    if (scroller) {
+      const sr = scroller.getBoundingClientRect();
+      cachedScrollerRectRef.current = { left: sr.left, top: sr.top, right: sr.right, bottom: sr.bottom };
+    }
+  }, []);
+
+  const getEffectiveDpr = useCallback(() => {
+    const raw = window.devicePixelRatio || 1;
+    return performanceMode ? Math.min(2, raw) : raw;
+  }, [performanceMode]);
+
+  const getLiveCtx = useCallback((): CanvasRenderingContext2D | null => {
+    const live = liveCanvasRef.current;
+    if (!live) return null;
+    if (liveCtxRef.current && liveCtxRef.current.canvas === live) {
+      return liveCtxRef.current;
+    }
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = live.getContext('2d', { desynchronized: true });
+      inkDiagnostics.desynchronizedActive = Boolean(ctx);
+    } catch {
+      inkDiagnostics.desynchronizedActive = false;
+    }
+    if (!ctx) {
+      ctx = live.getContext('2d');
+      inkDiagnostics.desynchronizedActive = false;
+    }
+    liveCtxRef.current = ctx;
+    return ctx;
+  }, []);
+
+  // Pre-warm ink patterns and perfect-freehand at startup so first stroke has zero delay
+  useEffect(() => {
+    warmInkResources();
+    inkDiagnostics.pointerRawUpdateActive =
+      typeof window !== 'undefined' && 'onpointerrawupdate' in window;
+    inkDiagnostics.predictedEventsActive =
+      typeof PointerEvent !== 'undefined' && 'getPredictedEvents' in PointerEvent.prototype;
+  }, []);
+
   const computeVisibleRect = useCallback((): VisibleRect => {
     const scroller = scrollRef.current;
     const wrapper = pageWrapperRef.current;
     if (!scroller || !wrapper) {
       return { left: 0, top: 0, width: displayWidth, height: displayHeight };
     }
-    const sRect = scroller.getBoundingClientRect();
-    const wRect = wrapper.getBoundingClientRect();
+    refreshCachedRects();
+    const sRect = cachedScrollerRectRef.current;
+    const wRect = cachedWrapperRectRef.current;
+    if (!sRect || !wRect) {
+      return { left: 0, top: 0, width: displayWidth, height: displayHeight };
+    }
     const overscan = 32;
 
     const rawLeft = Math.max(0, Math.floor(sRect.left - wRect.left - overscan));
@@ -573,7 +657,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       width: Math.max(1, rawRight - rawLeft),
       height: Math.max(1, rawBottom - rawTop),
     };
-  }, [displayHeight, displayWidth]);
+  }, [displayHeight, displayWidth, refreshCachedRects]);
 
   // Draw 3-layer static stack: Paper -> (DOM objects in between) -> Highlighter blend -> Ink & Shapes
   const redrawStaticImmediate = useCallback(() => {
@@ -587,7 +671,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const vr = computeVisibleRect();
     visRectRef.current = vr;
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = getEffectiveDpr();
     const pixelW = Math.max(1, Math.round(vr.width * dpr));
     const pixelH = Math.max(1, Math.round(vr.height * dpr));
 
@@ -671,7 +755,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         'foreground-only',
       );
     }
-  }, [computeVisibleRect, dims.height, dims.width, page, zoom]);
+    pendingAppendedStrokeIdsRef.current.clear();
+    lastElementsSnapshotRef.current = workingElementsRef.current;
+    lastRenderedPageIdRef.current = page.id;
+    lastRenderedZoomRef.current = zoom;
+    lastRenderedPerfModeRef.current = performanceMode;
+  }, [computeVisibleRect, dims.height, dims.width, getEffectiveDpr, page, performanceMode, zoom]);
 
   const scheduleStaticRedraw = useCallback(() => {
     if (staticRafRef.current === null) {
@@ -680,8 +769,39 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   }, [redrawStaticImmediate]);
 
   useEffect(() => {
+    // Fast O(1) commit path: if the ONLY change since the last static render is a stroke
+    // we already appended directly to the cached canvas on pen-up, skip full redraw!
+    const pageUnchanged = lastRenderedPageIdRef.current === page.id;
+    const zoomUnchanged = lastRenderedZoomRef.current === zoom;
+    const perfUnchanged = lastRenderedPerfModeRef.current === performanceMode;
+    const pendingIds = pendingAppendedStrokeIdsRef.current;
+
+    if (pageUnchanged && zoomUnchanged && perfUnchanged && pendingIds.size > 0) {
+      const prevEls = lastElementsSnapshotRef.current;
+      const prevIds = new Set(prevEls.map((el) => el.id));
+      let onlyPendingAdded = elements.length === prevEls.length + pendingIds.size;
+      if (onlyPendingAdded) {
+        let matchedPending = 0;
+        for (let i = 0; i < elements.length; i += 1) {
+          const id = elements[i].id;
+          if (!prevIds.has(id)) {
+            if (pendingIds.has(id)) matchedPending += 1;
+            else {
+              onlyPendingAdded = false;
+              break;
+            }
+          }
+        }
+        if (matchedPending !== pendingIds.size) onlyPendingAdded = false;
+      }
+      if (onlyPendingAdded) {
+        pendingIds.clear();
+        lastElementsSnapshotRef.current = elements;
+        return;
+      }
+    }
     redrawStaticImmediate();
-  }, [redrawStaticImmediate, elements]);
+  }, [redrawStaticImmediate, elements, page.id, zoom, performanceMode]);
 
   const wasCollapsedRef = useRef(false);
   const autoFittedPagesRef = useRef<Set<string>>(new Set());
@@ -810,29 +930,65 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     [page.id, shapeFillColour, shapeOpacity, shapeStrokeColour, shapeStrokeWidth],
   );
 
-  // Live overlay rendering via requestAnimationFrame (strokes, shapes, selection marquee, laser, pointer)
+  // Live overlay rendering via requestAnimationFrame (incremental live ink + shapes + selection + laser)
   const drawLiveImmediate = useCallback(() => {
+    const frameStartMs = performance.now();
     liveRafRef.current = null;
     const live = liveCanvasRef.current;
     if (!live) return;
-    const ctx = live.getContext('2d');
+    const ctx = getLiveCtx();
     if (!ctx) return;
 
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, live.width, live.height);
-
     const vr = visRectRef.current;
-    const dpr = window.devicePixelRatio || 1;
-    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+    const dpr = getEffectiveDpr();
 
-    // 1. Live stroke or recognized preview shape
-    if (gestureModeRef.current === 'draw') {
-      if (recognizedShapeRef.current) {
-        renderShapeElement(ctx, recognizedShapeRef.current);
-      } else if (activePointsRef.current.length > 0) {
-        const tool = activeStrokeToolRef.current;
-        const isHl = tool === 'highlighter';
+    // Fast path: pure incremental segment drawing during active ink stroke
+    if (gestureModeRef.current === 'draw' && !recognizedShapeRef.current) {
+      const buf = activeStrokeBufferRef.current;
+      const tool = activeStrokeToolRef.current;
+      const inputType = activeInputTypeRef.current;
+      const isHl = tool === 'highlighter';
+      const canIncremental = isIncrementalSegmentTool(tool, inputType);
+      const predicted = performanceMode ? [] : predictedPointsRef.current;
+
+      if (canIncremental && buf.count > 0 && predicted.length === 0) {
+        ctx.save();
+        ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+        const startIdx = lastDrawHadIncrementalBaseRef.current
+          ? lastDrawnBufferIdxRef.current
+          : 1;
+        drawBufferIncrementalSegment(
+          ctx,
+          buf,
+          startIdx,
+          tool,
+          isHl ? highlighterColour : penColour,
+          isHl ? highlighterWidth : penWidth,
+          isHl ? 1 : penOpacity,
+          inputType,
+        );
+        ctx.restore();
+        lastDrawnBufferIdxRef.current = buf.count;
+        lastDrawHadIncrementalBaseRef.current = true;
+        if (lastPointerEventTimeRef.current > 0) {
+          inkDiagnostics.recordPointerEvent(lastPointerEventTimeRef.current, performance.now());
+        }
+        const nowDone = performance.now();
+        inkDiagnostics.recordFrame(nowDone - frameStartMs, nowDone);
+        return;
+      }
+
+      // Variable-width / predicted tail path: clear & render sliding window (max 32 points for O(1) cost!)
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, live.width, live.height);
+      ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+
+      if (buf.count > 0) {
+        const WINDOW = canIncremental ? buf.count : Math.min(buf.count, 32);
+        const startIdx = Math.max(0, buf.count - WINDOW);
+        const windowPts = buf.materializeRange(startIdx, buf.count);
+
         renderSingleStroke(
           ctx,
           {
@@ -840,14 +996,56 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             colour: isHl ? highlighterColour : penColour,
             width: isHl ? highlighterWidth : penWidth,
             opacity: isHl ? 1 : penOpacity,
-            points: activePointsRef.current,
+            points: windowPts,
             smoothing: penSmoothing,
             pressureSensitivity: penPressureSensitivity,
-            inputType: activeInputTypeRef.current,
+            inputType,
+            nibAngleDeg: calligraphyNibAngleDeg,
+            customParams: customPen,
           },
-          isHl ? { overrideAlpha: 1 } : undefined,
+          {
+            overrideAlpha: isHl ? 1 : undefined,
+            performanceMode,
+            suppressStartTaper: startIdx > 0,
+            suppressEndTaper: true,
+          },
         );
+
+        // Short predicted tail (replaced automatically on next real sample)
+        if (predicted.length > 0 && buf.count > 0) {
+          ctx.save();
+          ctx.globalAlpha = isHl ? 0.55 : Math.min(0.65, penOpacity * 0.72);
+          ctx.strokeStyle = isHl ? highlighterColour : penColour;
+          ctx.lineWidth = isHl ? highlighterWidth : Math.max(1.2, penWidth * 0.85);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(buf.x[buf.count - 1], buf.y[buf.count - 1]);
+          for (let i = 0; i < predicted.length; i += 1) {
+            ctx.lineTo(predicted[i].x, predicted[i].y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
       }
+      ctx.restore();
+      lastDrawHadIncrementalBaseRef.current = false;
+      if (lastPointerEventTimeRef.current > 0) {
+        inkDiagnostics.recordPointerEvent(lastPointerEventTimeRef.current, performance.now());
+      }
+      const nowDone = performance.now();
+      inkDiagnostics.recordFrame(nowDone - frameStartMs, nowDone);
+      return;
+    }
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, live.width, live.height);
+    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+
+    // 1. Recognized shape preview
+    if (gestureModeRef.current === 'draw' && recognizedShapeRef.current) {
+      renderShapeElement(ctx, recognizedShapeRef.current);
     }
 
     // 2. Live shape creation preview
@@ -1107,23 +1305,23 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       clientY: number,
       e: { pointerType?: string; pressure?: number; tiltX?: number; tiltY?: number; twist?: number },
     ): StrokePoint => {
-      const wrapper = pageWrapperRef.current;
-      if (!wrapper) {
-        return { x: 0, y: 0, pressure: 0.5, tiltX: 0, tiltY: 0, twist: 0, time: Date.now() };
+      const rect = cachedWrapperRectRef.current;
+      if (!rect) {
+        return { x: 0, y: 0, pressure: 0.5, tiltX: 0, tiltY: 0, twist: 0, time: performance.now() };
       }
-      const rect = wrapper.getBoundingClientRect();
       const isPen = e.pointerType === 'pen';
+      const rawP = isPen && e.pressure && e.pressure > 0 ? e.pressure : 0.5;
       return {
         x: Math.round(((clientX - rect.left) / zoom) * 100) / 100,
         y: Math.round(((clientY - rect.top) / zoom) * 100) / 100,
-        pressure: isPen ? (e.pressure && e.pressure > 0 ? e.pressure : 0.5) : 0.5,
+        pressure: isPen ? applyPressureFeelCurve(rawP, pressureFeel) : 0.5,
         tiltX: isPen ? e.tiltX ?? 0 : 0,
         tiltY: isPen ? e.tiltY ?? 0 : 0,
         twist: isPen ? e.twist ?? 0 : 0,
-        time: Date.now(),
+        time: performance.now(),
       };
     },
-    [zoom],
+    [pressureFeel, zoom],
   );
 
   const maybeSnapPoint = useCallback(
@@ -1175,17 +1373,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     [zoom],
   );
 
-  // Update visual eraser size cursor without React re-renders
+  // Update visual eraser size cursor without React re-renders or layout thrash
   const updateEraserCursor = useCallback(
     (clientX: number | null, clientY: number | null, show: boolean) => {
       const el = eraserCursorRef.current;
-      const wrapper = pageWrapperRef.current;
-      if (!el || !wrapper) return;
+      const rect = cachedWrapperRectRef.current;
+      if (!el || !rect) return;
       if (!show || clientX === null || clientY === null) {
         el.style.display = 'none';
         return;
       }
-      const rect = wrapper.getBoundingClientRect();
       const x = clientX - rect.left;
       const y = clientY - rect.top;
       const diameter = Math.max(8, eraserSize * zoom);
@@ -1200,13 +1397,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const updateRulerReadout = useCallback(
     (clientX: number | null, clientY: number | null, text: string | null) => {
       const el = rulerReadoutRef.current;
-      const wrapper = pageWrapperRef.current;
-      if (!el || !wrapper) return;
+      const rect = cachedWrapperRectRef.current;
+      if (!el || !rect) return;
       if (!text || clientX === null || clientY === null) {
         el.style.display = 'none';
         return;
       }
-      const rect = wrapper.getBoundingClientRect();
       el.style.display = 'block';
       el.textContent = text;
       el.style.transform = `translate3d(${clientX - rect.left + 12}px, ${clientY - rect.top - 28}px, 0)`;
@@ -1238,10 +1434,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
       stillTimerRef.current = window.setTimeout(() => {
         stillTimerRef.current = null;
-        if (gestureModeRef.current !== 'draw' || activePointsRef.current.length < 6) return;
+        const buf = activeStrokeBufferRef.current;
+        if (gestureModeRef.current !== 'draw' || buf.count < 6) return;
         const rawStroke = buildStrokeElement(
           page.id,
-          activePointsRef.current,
+          buf.materializeAll(),
           activeStrokeToolRef.current,
           penColour,
           penWidth,
@@ -1251,6 +1448,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             smoothing: penSmoothing,
             pressureSensitivity: penPressureSensitivity,
             inputType: activeInputTypeRef.current,
+            nibAngleDeg: calligraphyNibAngleDeg,
+            customParams: customPen,
+            pressureFeel,
           },
         );
         const recognized = recognizeStrokeAsShape(rawStroke);
@@ -1262,12 +1462,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     },
     [
       activeTool,
+      calligraphyNibAngleDeg,
+      customPen,
       page.id,
       penColour,
       penOpacity,
       penPressureSensitivity,
       penSmoothing,
       penWidth,
+      pressureFeel,
       scheduleLiveDraw,
       shapeRecognition,
     ],
@@ -1277,7 +1480,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const mode = gestureModeRef.current;
     gestureModeRef.current = 'none';
     activePointerIdRef.current = null;
-    activePointsRef.current = [];
+    activeStrokeBufferRef.current.clear();
+    predictedPointsRef.current = [];
+    lastDrawnBufferIdxRef.current = 0;
+    lastDrawHadIncrementalBaseRef.current = false;
+    isPenDownSurfaceRef.current = false;
+    inkDiagnostics.setPenDown(false);
+    if (pageWrapperRef.current) {
+      pageWrapperRef.current.style.userSelect = '';
+    }
     lastErasePtRef.current = null;
     panStartRef.current = null;
     rulerEdgeLockRef.current = null;
@@ -1785,22 +1996,60 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       return;
     }
 
-    // 4. PEN / HIGHLIGHTER DRAWING (with optional ruler edge snapping & hold-still recognition)
+    // 4. PEN / HIGHLIGHTER DRAWING (zero-allocation typed-array buffer + One Euro filter)
+    refreshCachedRects();
     gestureModeRef.current = 'draw';
-    activeStrokeToolRef.current = activeTool === 'highlighter' ? 'highlighter' : penStyle;
+    const nextTool: PenToolKind = activeTool === 'highlighter' ? 'highlighter' : penStyle;
+    activeStrokeToolRef.current = nextTool;
     recognizedShapeRef.current = null;
     rulerEdgeLockRef.current = null;
     rulerStartCmRef.current = null;
     rulerStartPtRef.current = null;
 
-    let pt = toPagePoint(e.clientX, e.clientY, e);
+    isPenDownSurfaceRef.current = true;
+    inkDiagnostics.setPenDown(true);
+    if (pageWrapperRef.current) {
+      pageWrapperRef.current.style.userSelect = 'none';
+    }
+
+    const buf = activeStrokeBufferRef.current;
+    buf.clear();
+    predictedPointsRef.current = [];
+    lastDrawnBufferIdxRef.current = 0;
+    lastDrawHadIncrementalBaseRef.current = false;
+    lastCommittedRawCountRef.current = 0;
+    const liveCtx = getLiveCtx();
+    if (liveCtx && liveCanvasRef.current) {
+      liveCtx.save();
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveCanvasRef.current.width, liveCanvasRef.current.height);
+      liveCtx.restore();
+    }
+
+    const filter = oneEuroFilterRef.current;
+    filter.configure(nextTool === 'custom' && customPen ? customPen.smoothing : penSmoothing);
+    filter.reset();
+
+    const wRect = cachedWrapperRectRef.current;
+    const nowPerf = performance.now();
+    const isPenInput = pointerType === 'pen';
+    let px = wRect ? (e.clientX - wRect.left) / zoom : 0;
+    let py = wRect ? (e.clientY - wRect.top) / zoom : 0;
+    const pPress = isPenInput
+      ? applyPressureFeelCurve(e.pressure && e.pressure > 0 ? e.pressure : 0.5, pressureFeel)
+      : 0.5;
+    const pTiltX = isPenInput ? e.tiltX ?? 0 : 0;
+    const pTiltY = isPenInput ? e.tiltY ?? 0 : 0;
+    const pTwist = isPenInput ? e.twist ?? 0 : 0;
+
     if (activeTool === 'pen' && ruler.visible) {
-      const snap = snapPointToRuler(ruler, pt, null, 20);
+      const snap = snapPointToRuler(ruler, { x: px, y: py }, null, 20);
       if (snap) {
         rulerEdgeLockRef.current = snap.edge;
         rulerStartCmRef.current = snap.cmFromZero;
         rulerStartPtRef.current = snap.point;
-        pt = { ...pt, x: snap.point.x, y: snap.point.y };
+        px = snap.point.x;
+        py = snap.point.y;
         updateRulerReadout(
           e.clientX,
           e.clientY,
@@ -1809,8 +2058,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
     }
 
-    activePointsRef.current = [pt];
-    resetStillnessWatch(pt);
+    filter.filter(px, py, nowPerf, nextTool !== 'fineliner' && rulerEdgeLockRef.current === null);
+    buf.push(filter.outX, filter.outY, pPress, pTiltX, pTiltY, pTwist, nowPerf);
+    lastPointerEventTimeRef.current = e.nativeEvent.timeStamp || nowPerf;
+
+    resetStillnessWatch({ x: filter.outX, y: filter.outY });
     scheduleLiveDraw();
   };
 
@@ -2098,39 +2350,121 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     if (gestureModeRef.current === 'draw') {
       e.preventDefault();
-      const nativeEvt = e.nativeEvent as PointerEvent;
-      const coalesced = nativeEvt.getCoalescedEvents?.();
-      const events = coalesced && coalesced.length > 0 ? coalesced : [e];
-      let latestPt: StrokePoint | null = null;
-
-      for (const evt of events) {
-        let pt = toPagePoint(evt.clientX, evt.clientY, evt);
-        if (rulerEdgeLockRef.current && ruler.visible) {
-          const snap = snapPointToRuler(ruler, pt, rulerEdgeLockRef.current, 9999);
-          if (snap) {
-            pt = { ...pt, x: snap.point.x, y: snap.point.y };
-            const startPt = rulerStartPtRef.current;
-            const lenCm = startPt
-              ? Math.hypot(snap.point.x - startPt.x, snap.point.y - startPt.y) / UNITS_PER_CM
-              : 0;
-            const startMark = rulerStartCmRef.current ?? 0;
-            updateRulerReadout(
-              e.clientX,
-              e.clientY,
-              `${lenCm.toFixed(1)} cm (${startMark.toFixed(1)} → ${snap.cmFromZero.toFixed(1)} cm)`,
-            );
-          }
-        }
-        activePointsRef.current.push(pt);
-        latestPt = pt;
-      }
-
-      if (latestPt) {
-        resetStillnessWatch(latestPt);
-      }
-      scheduleLiveDraw();
+      ingestDrawPointerEvent(e.nativeEvent as PointerEvent);
     }
   };
+
+  // Hot path: ingest raw/coalesced/predicted pointer samples into preallocated typed-array buffer
+  // Zero allocations per point, zero getBoundingClientRect(), zero React state updates.
+  const ingestDrawPointerEvent = useCallback(
+    (nativeEvt: PointerEvent) => {
+      if (gestureModeRef.current !== 'draw') return;
+      if (activePointerIdRef.current !== nativeEvt.pointerId) return;
+      const wRect = cachedWrapperRectRef.current;
+      if (!wRect) return;
+
+      const buf = activeStrokeBufferRef.current;
+      const filter = oneEuroFilterRef.current;
+      const tool = activeStrokeToolRef.current;
+      const useFilter = tool !== 'fineliner' && rulerEdgeLockRef.current === null;
+      const isPenInput = nativeEvt.pointerType === 'pen';
+      const nowPerf = performance.now();
+
+      const coalesced =
+        typeof nativeEvt.getCoalescedEvents === 'function'
+          ? nativeEvt.getCoalescedEvents()
+          : null;
+      const count = coalesced && coalesced.length > 0 ? coalesced.length : 1;
+
+      let latestX = 0;
+      let latestY = 0;
+
+      for (let i = 0; i < count; i += 1) {
+        const evt = coalesced && coalesced.length > 0 ? coalesced[i] : nativeEvt;
+        let px = (evt.clientX - wRect.left) / zoom;
+        let py = (evt.clientY - wRect.top) / zoom;
+
+        if (rulerEdgeLockRef.current && ruler.visible) {
+          const snap = snapPointToRuler(ruler, { x: px, y: py }, rulerEdgeLockRef.current, 9999);
+          if (snap) {
+            px = snap.point.x;
+            py = snap.point.y;
+            if (i === count - 1) {
+              const startPt = rulerStartPtRef.current;
+              const lenCm = startPt
+                ? Math.hypot(px - startPt.x, py - startPt.y) / UNITS_PER_CM
+                : 0;
+              const startMark = rulerStartCmRef.current ?? 0;
+              updateRulerReadout(
+                evt.clientX,
+                evt.clientY,
+                `${lenCm.toFixed(1)} cm (${startMark.toFixed(1)} → ${snap.cmFromZero.toFixed(1)} cm)`,
+              );
+            }
+          }
+        }
+
+        const pr = isPenInput
+          ? applyPressureFeelCurve(evt.pressure && evt.pressure > 0 ? evt.pressure : 0.5, pressureFeel)
+          : 0.5;
+        const tx = isPenInput ? evt.tiltX ?? 0 : 0;
+        const ty = isPenInput ? evt.tiltY ?? 0 : 0;
+        const tw = isPenInput ? evt.twist ?? 0 : 0;
+
+        filter.filter(px, py, nowPerf + i * 0.1, useFilter);
+        buf.push(filter.outX, filter.outY, pr, tx, ty, tw, nowPerf);
+        latestX = filter.outX;
+        latestY = filter.outY;
+      }
+
+      // Optional predicted tail (automatically disabled in performance mode)
+      if (!performanceMode && typeof nativeEvt.getPredictedEvents === 'function') {
+        const predicted = nativeEvt.getPredictedEvents();
+        const predArr: Point2D[] = [];
+        const maxPred = Math.min(3, predicted.length);
+        for (let i = 0; i < maxPred; i += 1) {
+          predArr.push({
+            x: (predicted[i].clientX - wRect.left) / zoom,
+            y: (predicted[i].clientY - wRect.top) / zoom,
+          });
+        }
+        predictedPointsRef.current = predArr;
+      } else {
+        predictedPointsRef.current = [];
+      }
+
+      lastPointerEventTimeRef.current = nativeEvt.timeStamp || nowPerf;
+      if (shapeRecognition && rulerEdgeLockRef.current === null && activeTool === 'pen') {
+        resetStillnessWatch({ x: latestX, y: latestY });
+      }
+      scheduleLiveDraw();
+    },
+    [
+      activeTool,
+      performanceMode,
+      pressureFeel,
+      resetStillnessWatch,
+      ruler,
+      scheduleLiveDraw,
+      shapeRecognition,
+      updateRulerReadout,
+      zoom,
+    ],
+  );
+
+  // Attach native pointerrawupdate listener where supported (bypasses vsync event coalescing delay)
+  useEffect(() => {
+    const wrapper = pageWrapperRef.current;
+    if (!wrapper || !('onpointerrawupdate' in window)) return;
+    const onRaw = (ev: Event) => {
+      if (gestureModeRef.current !== 'draw') return;
+      ingestDrawPointerEvent(ev as PointerEvent);
+    };
+    wrapper.addEventListener('pointerrawupdate', onRaw, { passive: true });
+    return () => {
+      wrapper.removeEventListener('pointerrawupdate', onRaw);
+    };
+  }, [ingestDrawPointerEvent]);
 
   const finishGesture = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     if (e.pointerType === 'touch') {
@@ -2304,16 +2638,30 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         cancelAnimationFrame(liveRafRef.current);
         liveRafRef.current = null;
       }
-      const points = activePointsRef.current;
+      const buf = activeStrokeBufferRef.current;
+      const points = !cancelled && buf.count > 0 ? buf.materializeAll() : [];
+      buf.clear();
+      predictedPointsRef.current = [];
+      lastDrawnBufferIdxRef.current = 0;
+      lastDrawHadIncrementalBaseRef.current = false;
+      isPenDownSurfaceRef.current = false;
+      inkDiagnostics.setPenDown(false);
+      if (pageWrapperRef.current) {
+        pageWrapperRef.current.style.userSelect = '';
+      }
+
       const recognized = recognizedShapeRef.current;
-      activePointsRef.current = [];
       recognizedShapeRef.current = null;
       rulerEdgeLockRef.current = null;
       rulerStartCmRef.current = null;
       rulerStartPtRef.current = null;
 
-      if (live) {
-        live.getContext('2d')?.clearRect(0, 0, live.width, live.height);
+      const liveCtx = getLiveCtx();
+      if (live && liveCtx) {
+        liveCtx.save();
+        liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+        liveCtx.clearRect(0, 0, live.width, live.height);
+        liveCtx.restore();
       }
 
       if (!cancelled && points.length > 0) {
@@ -2329,9 +2677,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           isHl ? highlighterOpacity : penOpacity,
           maxLayer + 1,
           {
-            smoothing: penSmoothing,
+            smoothing: tool === 'custom' && customPen ? customPen.smoothing : penSmoothing,
             pressureSensitivity: penPressureSensitivity,
             inputType: activeInputTypeRef.current,
+            nibAngleDeg: tool === 'calligraphy' ? calligraphyNibAngleDeg : undefined,
+            customParams: tool === 'custom' ? customPen : undefined,
+            pressureFeel,
           },
         );
 
@@ -2339,6 +2690,29 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           recognized.layerOrder = maxLayer + 1;
           onCommitRecognizedShape(stroke, recognized);
         } else {
+          // O(1) commit: stamp directly onto cached layer canvas so existing strokes are NEVER redrawn!
+          const targetCanvas = isHl ? highlighterCanvasRef.current : staticCanvasRef.current;
+          const tCtx = targetCanvas?.getContext('2d');
+          const vr = visRectRef.current;
+          const dpr = getEffectiveDpr();
+          if (targetCanvas && tCtx) {
+            appendStrokeToCanvas(
+              tCtx,
+              stroke,
+              page,
+              targetCanvas.width,
+              targetCanvas.height,
+              dpr * zoom,
+              vr.left,
+              vr.top,
+              dpr,
+              {
+                useDirectAlphaForHighlighter: true,
+                performanceMode,
+              },
+            );
+            pendingAppendedStrokeIdsRef.current.add(stroke.id);
+          }
           onCommitStroke(stroke);
         }
       }
@@ -2525,10 +2899,20 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       onDragLeave={handleCanvasDragLeave}
       onDrop={handleCanvasDrop}
       onContextMenu={(e) => {
+        if (isPenDownSurfaceRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (isNativeEditableContextTarget(e.target)) return;
         e.preventDefault();
         e.stopPropagation();
         openCanvasContextMenu(e.clientX, e.clientY, 'mouse', e.target);
+      }}
+      onDragStart={(e) => {
+        if (isPenDownSurfaceRef.current) {
+          e.preventDefault();
+        }
       }}
       className="relative flex-1 overflow-auto bg-[var(--ink-desk)] p-2 sm:p-5 2xl:p-6 focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] focus-visible:outline-offset-[-2px]"
       tabIndex={0}

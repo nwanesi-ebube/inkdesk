@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Keyboard,
   Layout,
@@ -10,14 +11,19 @@ import {
 } from 'lucide-react';
 import {
   DAY1_PEN_COLOURS,
+  DEFAULT_CUSTOM_PEN,
   PAPER_COLOUR_OPTIONS,
   PAPER_PATTERN_OPTIONS,
+  PEN_ICON_STYLE_OPTIONS,
   PEN_STYLE_OPTIONS,
   PEN_WIDTH_PRESETS,
+  PRESSURE_FEEL_OPTIONS,
   UNITS_PER_MM,
 } from '../../constants/app';
 import type {
   AppSettings,
+  CustomPenSettings,
+  CustomPenTexture,
   FingerAction,
   FloatingToolbarDock,
   InterfaceDensity,
@@ -26,7 +32,9 @@ import type {
   PageOrientation,
   PageSizePreset,
   PaperPattern,
+  PenIconStyle,
   PenToolKind,
+  PressureFeel,
   ShortcutActionId,
   SplitOrientation,
   TeachingDefaultsConfig,
@@ -34,6 +42,8 @@ import type {
   ToolbarStyle,
   WorkspaceDefaultsConfig,
 } from '../../types/inkdesk';
+import { InkDiagnosticsPad } from '../ink/InkDiagnosticsPad';
+import { PressureTestPad } from '../ink/PressureTestPad';
 import {
   createDefaultShortcuts,
   eventToShortcutCombo,
@@ -48,7 +58,7 @@ import {
   createDefaultWorkspaceDefaults,
 } from '../storage/repository';
 
-export type SettingsTab = 'appearance' | 'writing' | 'workspace' | 'shortcuts';
+export type SettingsTab = 'appearance' | 'writing' | 'workspace' | 'shortcuts' | 'developer';
 
 interface SettingsModalProps {
   open: boolean;
@@ -214,6 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               { id: 'writing', label: 'Writing', icon: PenTool },
               { id: 'workspace', label: 'Workspace', icon: Layout },
               { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
+              { id: 'developer', label: 'Developer', icon: Activity },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -354,6 +365,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <option value="right">Dock right</option>
                     <option value="float">Free float</option>
                   </select>
+                </label>
+
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="block font-semibold">Pen icon style</span>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {PEN_ICON_STYLE_OPTIONS.map((opt) => {
+                      const active = (settings.penIconStyle ?? 'gallery') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            onUpdateSettings({ penIconStyle: opt.id as PenIconStyle })
+                          }
+                          className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                              : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+                          }`}
+                        >
+                          <div className="font-semibold">{opt.label}</div>
+                          <div className="text-[11px] text-[var(--ink-text-muted)]">
+                            {opt.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </label>
               </section>
 
@@ -589,6 +629,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </label>
                 </div>
+              </section>
+
+              <section className="space-y-3 border-t border-[var(--ink-border)] pt-4">
+                <h3 className="text-sm font-semibold">Pressure Feel & Live Test</h3>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {PRESSURE_FEEL_OPTIONS.map((opt) => {
+                    const active = (settings.pressureFeel ?? 'medium') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateSettings({ pressureFeel: opt.id as PressureFeel })
+                        }
+                        className={`rounded-lg border px-3 py-2 text-left ${
+                          active
+                            ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                            : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+                        }`}
+                      >
+                        <div className="font-semibold">{opt.label}</div>
+                        <div className="text-[11px] text-[var(--ink-text-muted)]">
+                          {opt.description}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <PressureTestPad
+                  feel={settings.pressureFeel ?? 'medium'}
+                  colour={settings.defaultPenColour}
+                />
+              </section>
+
+              <section className="space-y-3 border-t border-[var(--ink-border)] pt-4">
+                <h3 className="text-sm font-semibold">Calligraphy, Custom Pen & Performance</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 rounded-lg border border-[var(--ink-border)] px-3 py-2.5">
+                    <span className="flex justify-between font-semibold">
+                      <span>Calligraphy nib angle</span>
+                      <span className="tabular-nums">{settings.calligraphyNibAngleDeg ?? 45}°</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      step={5}
+                      value={settings.calligraphyNibAngleDeg ?? 45}
+                      onChange={(e) =>
+                        onUpdateSettings({ calligraphyNibAngleDeg: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full accent-[var(--ink-accent)]"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--ink-border)] px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.performanceMode)}
+                      onChange={(e) => onUpdateSettings({ performanceMode: e.target.checked })}
+                      className="mt-0.5 accent-[var(--ink-accent)]"
+                    />
+                    <div>
+                      <div className="font-semibold">Performance mode</div>
+                      <div className="text-[11px] text-[var(--ink-text-muted)]">
+                        Lighter textures, no prediction tail, pixel density capped at 2×. Saved ink looks identical.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {(() => {
+                  const cp: CustomPenSettings = settings.customPen ?? { ...DEFAULT_CUSTOM_PEN };
+                  const setCp = (patch: Partial<CustomPenSettings>) =>
+                    onUpdateSettings({ customPen: { ...cp, ...patch } });
+                  return (
+                    <div className="grid gap-3 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-3 sm:grid-cols-3">
+                      <label className="space-y-1">
+                        <span className="flex justify-between text-[11px] font-medium">
+                          <span>Custom min width</span>
+                          <span>{cp.minWidthFactor.toFixed(2)}×</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={cp.minWidthFactor}
+                          onChange={(e) => setCp({ minWidthFactor: parseFloat(e.target.value) })}
+                          className="w-full accent-[var(--ink-accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="flex justify-between text-[11px] font-medium">
+                          <span>Custom max width</span>
+                          <span>{cp.maxWidthFactor.toFixed(2)}×</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={2.6}
+                          step={0.05}
+                          value={cp.maxWidthFactor}
+                          onChange={(e) => setCp({ maxWidthFactor: parseFloat(e.target.value) })}
+                          className="w-full accent-[var(--ink-accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="flex justify-between text-[11px] font-medium">
+                          <span>Custom taper</span>
+                          <span>{Math.round(cp.taper * 100)}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={cp.taper}
+                          onChange={(e) => setCp({ taper: parseFloat(e.target.value) })}
+                          className="w-full accent-[var(--ink-accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="flex justify-between text-[11px] font-medium">
+                          <span>Custom opacity</span>
+                          <span>{Math.round(cp.opacity * 100)}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.15}
+                          max={1}
+                          step={0.05}
+                          value={cp.opacity}
+                          onChange={(e) => setCp({ opacity: parseFloat(e.target.value) })}
+                          className="w-full accent-[var(--ink-accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="flex justify-between text-[11px] font-medium">
+                          <span>Custom smoothing</span>
+                          <span>{Math.round(cp.smoothing * 100)}%</span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={cp.smoothing}
+                          onChange={(e) => setCp({ smoothing: parseFloat(e.target.value) })}
+                          className="w-full accent-[var(--ink-accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="block text-[11px] font-medium">Custom texture</span>
+                        <select
+                          value={cp.texture}
+                          onChange={(e) =>
+                            setCp({ texture: e.target.value as CustomPenTexture })
+                          }
+                          className="w-full rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-[11px]"
+                        >
+                          <option value="none">Smooth (none)</option>
+                          <option value="grain">Graphite grain</option>
+                          <option value="soft">Soft paper tooth</option>
+                        </select>
+                      </label>
+                    </div>
+                  );
+                })()}
               </section>
 
               <section className="space-y-2 border-t border-[var(--ink-border)] pt-4">
@@ -1005,6 +1214,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </table>
               </div>
             </div>
+          )}
+
+          {tab === 'developer' && (
+            <InkDiagnosticsPad
+              performanceMode={Boolean(settings.performanceMode)}
+              onTogglePerformanceMode={(enabled) =>
+                onUpdateSettings({ performanceMode: enabled })
+              }
+            />
           )}
         </div>
 

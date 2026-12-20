@@ -133,11 +133,39 @@ export type PenToolKind =
   | 'ballpoint'
   | 'fountain'
   | 'fineliner'
+  | 'gel'
   | 'brush'
   | 'pencil'
   | 'calligraphy'
   | 'highlighter'
   | 'custom';
+
+export type PenIconStyle = 'gallery' | 'outline' | 'dots';
+export type PressureFeel = 'soft' | 'medium' | 'firm';
+export type CustomPenTexture = 'none' | 'grain' | 'soft';
+
+export interface CustomPenSettings {
+  minWidthFactor: number; // 0.1 .. 1.0
+  maxWidthFactor: number; // 1.0 .. 2.8
+  pressureResponse: number; // 0 .. 1
+  taper: number; // 0 .. 1
+  opacity: number; // 0.1 .. 1
+  smoothing: number; // 0 .. 1
+  texture: CustomPenTexture;
+}
+
+export interface PenSlot {
+  id: string;
+  name: string;
+  tool: PenToolKind;
+  colour: string;
+  width: number;
+  opacity: number;
+  nibAngleDeg?: number;
+  pressureSensitivity?: number;
+  smoothing?: number;
+  custom?: CustomPenSettings;
+}
 
 export type ActiveCanvasTool =
   | 'pen'
@@ -214,6 +242,9 @@ export interface StrokeElement extends BaseElement {
   smoothing?: number;
   pressureSensitivity?: number;
   inputType?: StrokeInputType;
+  nibAngleDeg?: number;
+  customParams?: CustomPenSettings;
+  pressureFeel?: PressureFeel;
 }
 
 export interface FavouritePenPreset {
@@ -542,6 +573,13 @@ export interface AppSettings {
   shapeRecognition?: boolean;
   fingerAction?: FingerAction;
   penOnlyMode?: boolean;
+  penIconStyle?: PenIconStyle;
+  pressureFeel?: PressureFeel;
+  performanceMode?: boolean;
+  calligraphyNibAngleDeg?: number;
+  customPen?: CustomPenSettings;
+  penSlots?: PenSlot[];
+  activePenSlotId?: string | null;
   favouritePens?: FavouritePenPreset[];
   sidebarOpen: boolean;
   tabStripVisible: boolean;

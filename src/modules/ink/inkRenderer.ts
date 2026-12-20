@@ -3,6 +3,7 @@ import { PAGE_SIZES, UNITS_PER_MM } from '../../constants/app';
 import type {
   AttachmentElement,
   BookmarkElement,
+  CustomPenSettings,
   EquationElement,
   ImageElement,
   MediaElement,
@@ -10,6 +11,7 @@ import type {
   PageBreakElement,
   PageElement,
   PenToolKind,
+  PressureFeel,
   PrintoutElement,
   ShapeElement,
   StrokeElement,
@@ -17,8 +19,10 @@ import type {
   StrokePoint,
   TextElement,
 } from '../../types/inkdesk';
+import { DAY1_PEN_COLOURS, DEFAULT_CUSTOM_PEN } from '../../constants/app';
 import { renderShapeElement } from '../shapes/shapeEngine';
 import { drawTemplateOverlay } from '../templates/templatesEngine';
+import type { StrokePointBuffer } from './strokeBuffer';
 
 export interface VisiblePageBounds {
   minX: number;
@@ -243,14 +247,10 @@ export function drawPaperBackground(
 
 // Cache procedural graphite pencil patterns keyed by colour
 const pencilPatternCache = new Map<string, CanvasPattern>();
+const softGrainPatternCache = new Map<string, CanvasPattern>();
+let inkResourcesWarmed = false;
 
-function getPencilPattern(
-  ctx: CanvasRenderingContext2D,
-  colour: string,
-): CanvasPattern | null {
-  const cached = pencilPatternCache.get(colour);
-  if (cached) return cached;
-
+function buildGrainTile(colour: string, variant: 'pencil' | 'soft'): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   const tile = document.createElement('canvas');
   tile.width = 64;
@@ -261,30 +261,81 @@ function getPencilPattern(
   tctx.fillStyle = colour;
   tctx.fillRect(0, 0, 64, 64);
 
-  // Carve deterministic paper tooth speckles so graphite looks authentically textured
   const img = tctx.getImageData(0, 0, 64, 64);
   const data = img.data;
-  let seed = 1337;
+  let seed = variant === 'pencil' ? 1337 : 4242;
   for (let i = 0; i < data.length; i += 4) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const r = (seed & 0xff) / 255;
-    if (r < 0.24) {
-      data[i + 3] = Math.round(data[i + 3] * 0.28);
-    } else if (r < 0.45) {
-      data[i + 3] = Math.round(data[i + 3] * 0.68);
+    if (variant === 'pencil') {
+      if (r < 0.24) {
+        data[i + 3] = Math.round(data[i + 3] * 0.26);
+      } else if (r < 0.46) {
+        data[i + 3] = Math.round(data[i + 3] * 0.66);
+      }
+    } else if (r < 0.28) {
+      data[i + 3] = Math.round(data[i + 3] * 0.58);
     }
   }
   tctx.putImageData(img, 0, 0);
+  return tile;
+}
+
+function getPencilPattern(
+  ctx: CanvasRenderingContext2D,
+  colour: string,
+  variant: 'pencil' | 'soft' = 'pencil',
+): CanvasPattern | null {
+  const cache = variant === 'pencil' ? pencilPatternCache : softGrainPatternCache;
+  const cached = cache.get(colour);
+  if (cached) return cached;
+
+  const tile = buildGrainTile(colour, variant);
+  if (!tile) return null;
 
   const pattern = ctx.createPattern(tile, 'repeat');
   if (pattern) {
-    if (pencilPatternCache.size >= 24) {
-      const firstKey = pencilPatternCache.keys().next().value;
-      if (firstKey !== undefined) pencilPatternCache.delete(firstKey);
+    if (cache.size >= 32) {
+      const firstKey = cache.keys().next().value;
+      if (firstKey !== undefined) cache.delete(firstKey);
     }
-    pencilPatternCache.set(colour, pattern);
+    cache.set(colour, pattern);
   }
   return pattern;
+}
+
+/**
+ * Pre-warms pencil/custom grain patterns and runs a tiny dummy stroke so the first
+ * real pen stroke on a tablet pays zero compilation or texture-build latency.
+ */
+export function warmInkResources(): void {
+  if (inkResourcesWarmed || typeof document === 'undefined') return;
+  inkResourcesWarmed = true;
+  const scratch = document.createElement('canvas');
+  scratch.width = 16;
+  scratch.height = 16;
+  const ctx = scratch.getContext('2d');
+  if (!ctx) return;
+
+  for (const c of DAY1_PEN_COLOURS) {
+    getPencilPattern(ctx, c.value, 'pencil');
+  }
+  getPencilPattern(ctx, '#475569', 'soft');
+  getPencilPattern(ctx, '#17233F', 'soft');
+
+  // Warm up perfect-freehand code path once
+  try {
+    getStroke(
+      [
+        [2, 2, 0.4],
+        [6, 6, 0.6],
+        [10, 8, 0.5],
+      ],
+      { size: 3, simulatePressure: false },
+    );
+  } catch {
+    // ignore
+  }
 }
 
 function drawPolygonPath(
@@ -352,14 +403,16 @@ function drawCalligraphyRibbon(
   width: number,
   isPen: boolean,
   pressureSensitivity: number,
+  nibAngleDeg = 45,
 ): void {
   if (points.length === 0) return;
+  const nibAngle = -(nibAngleDeg * Math.PI) / 180;
   if (points.length === 1) {
     ctx.save();
     ctx.translate(points[0].x, points[0].y);
-    ctx.rotate(-Math.PI / 4);
+    ctx.rotate(nibAngle);
     ctx.beginPath();
-    ctx.ellipse(0, 0, width * 0.75, width * 0.22, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, width * 0.78, width * 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
@@ -376,8 +429,7 @@ function drawCalligraphyRibbon(
   }
   smoothed.push(points[points.length - 1]);
 
-  const nibAngle = -Math.PI / 4; // 45-degree chisel nib
-  const halfLen = width * 0.78;
+  const halfLen = width * 0.8;
   const dxBase = Math.cos(nibAngle) * halfLen;
   const dyBase = Math.sin(nibAngle) * halfLen;
 
@@ -386,7 +438,7 @@ function drawCalligraphyRibbon(
 
   for (const pt of smoothed) {
     const scale = isPen
-      ? 0.55 + (0.45 + pt.pressure * 0.85) * pressureSensitivity + (1 - pressureSensitivity) * 0.45
+      ? 0.58 + (0.42 + pt.pressure * 0.8) * pressureSensitivity + (1 - pressureSensitivity) * 0.42
       : 1;
     const dx = dxBase * scale;
     const dy = dyBase * scale;
@@ -406,8 +458,39 @@ function drawCalligraphyRibbon(
   ctx.fill();
 }
 
+/**
+ * Computes speed-adjusted fountain pen pressure samples (slower = slightly thicker)
+ * while preserving caller-applied stylus pressure feel.
+ */
+function buildFountainPfPoints(
+  points: readonly StrokePoint[],
+  sens: number,
+): number[][] {
+  const out = new Array<number[]>(points.length);
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    let speedFactor = 0.5;
+    if (i > 0) {
+      const prev = points[i - 1];
+      const dt = Math.max(1, p.time - prev.time);
+      const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
+      const speed = dist / dt; // page units per ms
+      // Slower (< 0.25) blooms thicker; fast (> 1.4) thins slightly
+      speedFactor = 1 - Math.min(1, speed / 1.45);
+    }
+    const baseP = 0.5 + (p.pressure - 0.5) * Math.max(0.2, sens * 1.1);
+    const modulated = baseP * 0.72 + (0.28 + speedFactor * 0.52) * 0.28;
+    out[i] = [p.x, p.y, Math.max(0.06, Math.min(1, modulated))];
+  }
+  return out;
+}
+
 export interface RenderStrokeOptions {
   overrideAlpha?: number;
+  performanceMode?: boolean;
+  /** Disable start/end taper for mid-stroke sliding window draws */
+  suppressEndTaper?: boolean;
+  suppressStartTaper?: boolean;
 }
 
 export function renderSingleStroke(
@@ -422,6 +505,8 @@ export function renderSingleStroke(
     | 'smoothing'
     | 'pressureSensitivity'
     | 'inputType'
+    | 'nibAngleDeg'
+    | 'customParams'
   >,
   options?: RenderStrokeOptions,
 ): void {
@@ -432,6 +517,7 @@ export function renderSingleStroke(
   const sens = stroke.pressureSensitivity ?? 0.75;
   const smooth = stroke.smoothing ?? 0.55;
   const effectiveAlpha = options?.overrideAlpha ?? stroke.opacity;
+  const perfMode = Boolean(options?.performanceMode);
 
   ctx.save();
   ctx.globalAlpha = effectiveAlpha;
@@ -445,45 +531,70 @@ export function renderSingleStroke(
     return;
   }
 
-  // Fineliner: strictly uniform geometric width regardless of pen/mouse
+  // Fineliner: strictly thin, uniform, crisp, ZERO pressure effect
   if (tool === 'fineliner') {
-    drawUniformSpline(ctx, points, width, 'round');
+    drawUniformSpline(ctx, points, Math.max(0.8, width * 0.82), 'round');
     ctx.restore();
     return;
   }
 
-  // Calligraphy: 45° chisel ribbon (direction varies width even with mouse; pressure scales for stylus)
+  // Gel pen: smooth, slightly bolder than ballpoint, vivid colour, no taper, round ends
+  if (tool === 'gel') {
+    drawUniformSpline(ctx, points, width * 1.18, 'round');
+    ctx.restore();
+    return;
+  }
+
+  // Calligraphy: adjustable flat nib angle (default 45°)
   if (tool === 'calligraphy') {
-    drawCalligraphyRibbon(ctx, points, width, isPen, sens);
+    drawCalligraphyRibbon(
+      ctx,
+      points,
+      width,
+      isPen,
+      sens,
+      stroke.nibAngleDeg ?? 45,
+    );
     ctx.restore();
     return;
   }
 
-  // Pencil: textured graphite pattern + subtle pressure modulation
+  // Pencil: textured graphite pattern, opacity & width rise with pressure, tilt widens it
   if (tool === 'pencil') {
-    const pattern = getPencilPattern(ctx, colour);
-    if (pattern) {
-      ctx.fillStyle = pattern;
-      ctx.strokeStyle = pattern;
+    if (!perfMode) {
+      const pattern = getPencilPattern(ctx, colour, 'pencil');
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.strokeStyle = pattern;
+      }
     }
-    ctx.globalAlpha = effectiveAlpha * 0.85;
 
     if (!isPen) {
+      ctx.globalAlpha = effectiveAlpha * (perfMode ? 0.62 : 0.78);
       drawUniformSpline(ctx, points, width * 0.95, 'round');
     } else {
-      const pfInput = points.map((p) => [
-        p.x,
-        p.y,
-        0.5 + (p.pressure - 0.5) * sens,
-      ]);
+      let sumP = 0;
+      const pfInput = new Array<number[]>(points.length);
+      for (let i = 0; i < points.length; i += 1) {
+        const p = points[i];
+        const tiltMag = Math.min(70, Math.hypot(p.tiltX || 0, p.tiltY || 0));
+        const tiltFactor = 1 + (tiltMag / 70) * 1.15; // tilting pencil widens shading stroke
+        const pr = 0.5 + (p.pressure - 0.5) * sens;
+        sumP += p.pressure;
+        pfInput[i] = [p.x, p.y, Math.max(0.08, Math.min(1, pr * tiltFactor))];
+      }
+      const avgP = sumP / points.length;
+      const pressureAlpha = 0.34 + Math.min(1, avgP) * 0.62;
+      ctx.globalAlpha = effectiveAlpha * (perfMode ? pressureAlpha * 0.9 : pressureAlpha);
+
       const outline = getStroke(pfInput, {
-        size: width * 1.1,
-        thinning: 0.45 * sens,
-        smoothing: 0.35 + smooth * 0.4,
-        streamline: 0.25 + smooth * 0.35,
+        size: width * 1.16,
+        thinning: 0.42 * sens,
+        smoothing: 0.32 + smooth * 0.38,
+        streamline: 0.22 + smooth * 0.32,
         simulatePressure: false,
-        start: { taper: width * 0.4, cap: true },
-        end: { taper: width * 0.4, cap: true },
+        start: { taper: options?.suppressStartTaper ? 0 : width * 0.35, cap: true },
+        end: { taper: options?.suppressEndTaper ? 0 : width * 0.35, cap: true },
       });
       drawPolygonPath(ctx, outline);
     }
@@ -491,60 +602,123 @@ export function renderSingleStroke(
     return;
   }
 
-  // Mouse / touch on ballpoint, fountain, brush, custom -> guaranteed even thickness!
+  // Custom pen: user controls width range, pressure response, taper, opacity, smoothing, texture
+  if (tool === 'custom') {
+    const cp: CustomPenSettings = stroke.customParams ?? DEFAULT_CUSTOM_PEN;
+    const baseOpacity = options?.overrideAlpha ?? cp.opacity;
+    ctx.globalAlpha = baseOpacity;
+    if (!perfMode && cp.texture !== 'none') {
+      const pattern = getPencilPattern(
+        ctx,
+        colour,
+        cp.texture === 'grain' ? 'pencil' : 'soft',
+      );
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.strokeStyle = pattern;
+      }
+    }
+    if (!isPen) {
+      drawUniformSpline(ctx, points, width * ((cp.minWidthFactor + cp.maxWidthFactor) * 0.5), 'round');
+      ctx.restore();
+      return;
+    }
+    const prResp = cp.pressureResponse;
+    const pfCustom = points.map((p) => {
+      const mapped = cp.minWidthFactor + (cp.maxWidthFactor - cp.minWidthFactor) * p.pressure;
+      const blended = 1 + (mapped - 1) * prResp;
+      return [p.x, p.y, Math.max(0.06, Math.min(1, blended * 0.55))];
+    });
+    const taperPx = width * cp.taper * 1.4;
+    const outline = getStroke(pfCustom, {
+      size: width * Math.max(1, cp.maxWidthFactor * 0.8),
+      thinning: Math.max(0, Math.min(0.95, 0.25 + prResp * 0.65)),
+      smoothing: 0.15 + cp.smoothing * 0.78,
+      streamline: 0.1 + cp.smoothing * 0.68,
+      simulatePressure: false,
+      start: { taper: options?.suppressStartTaper ? 0 : taperPx, cap: true },
+      end: { taper: options?.suppressEndTaper ? 0 : taperPx, cap: true },
+    });
+    drawPolygonPath(ctx, outline);
+    ctx.restore();
+    return;
+  }
+
+  // Mouse / touch on ballpoint, fountain, brush -> guaranteed even thickness (zero pressure!)
   if (!isPen) {
     const mouseWidth = tool === 'brush' ? width * 1.25 : width;
     drawUniformSpline(ctx, points, mouseWidth, 'round');
+    if (tool === 'fountain' && !options?.suppressStartTaper && points.length >= 2) {
+      // Subtle ink bloom dots at start/end for fountain authenticity
+      const first = points[0];
+      const last = points[points.length - 1];
+      ctx.beginPath();
+      ctx.arc(first.x, first.y, width * 0.54, 0, Math.PI * 2);
+      ctx.fill();
+      if (!options?.suppressEndTaper) {
+        ctx.beginPath();
+        ctx.arc(last.x, last.y, width * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.restore();
     return;
   }
 
   // Pen / graphics tablet pressure-sensitive rendering via perfect-freehand
-  const pfPoints = points.map((p) => {
-    const centered = 0.5 + (p.pressure - 0.5) * Math.max(0.15, sens * 1.15);
-    return [p.x, p.y, Math.max(0.05, Math.min(1, centered))];
-  });
-
   if (tool === 'fountain') {
-    const outline = getStroke(pfPoints, {
-      size: width * 1.22,
-      thinning: 0.65 * sens,
-      smoothing: 0.45 + smooth * 0.45,
-      streamline: 0.35 + smooth * 0.4,
+    const pfFountain = buildFountainPfPoints(points, sens);
+    const outline = getStroke(pfFountain, {
+      size: width * 1.26,
+      thinning: Math.min(0.88, 0.66 * Math.max(0.35, sens)),
+      smoothing: 0.45 + smooth * 0.42,
+      streamline: 0.32 + smooth * 0.36,
       simulatePressure: false,
-      start: { taper: width * 0.7, cap: true },
-      end: { taper: width * 0.9, cap: true },
+      start: { taper: options?.suppressStartTaper ? 0 : width * 0.68, cap: true },
+      end: { taper: options?.suppressEndTaper ? 0 : width * 0.95, cap: true },
     });
     drawPolygonPath(ctx, outline);
+    // Soft ink bloom at start/end of completed fountain stroke
+    if (!options?.suppressStartTaper) {
+      const startPt = points[0];
+      ctx.globalAlpha = effectiveAlpha * 0.24;
+      ctx.beginPath();
+      ctx.arc(startPt.x, startPt.y, Math.max(1.2, width * (0.45 + startPt.pressure * 0.35)), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (!options?.suppressEndTaper && points.length > 2) {
+      const endPt = points[points.length - 1];
+      ctx.globalAlpha = effectiveAlpha * 0.2;
+      ctx.beginPath();
+      ctx.arc(endPt.x, endPt.y, Math.max(1.1, width * (0.42 + endPt.pressure * 0.32)), 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (tool === 'brush') {
-    const outline = getStroke(pfPoints, {
-      size: width * 1.55,
-      thinning: 0.85 * sens,
-      smoothing: 0.5 + smooth * 0.45,
-      streamline: 0.4 + smooth * 0.45,
-      simulatePressure: false,
-      start: { taper: width * 1.6, cap: true },
-      end: { taper: width * 1.8, cap: true },
+    const pfPoints = points.map((p) => {
+      const centered = 0.5 + (p.pressure - 0.5) * Math.max(0.25, sens * 1.25);
+      return [p.x, p.y, Math.max(0.04, Math.min(1, centered))];
     });
-    drawPolygonPath(ctx, outline);
-  } else if (tool === 'custom') {
     const outline = getStroke(pfPoints, {
-      size: width * 1.15,
-      thinning: 0.6 * sens,
-      smoothing: 0.2 + smooth * 0.75,
-      streamline: 0.15 + smooth * 0.65,
+      size: width * 1.65,
+      thinning: Math.min(0.95, 0.88 * Math.max(0.4, sens)),
+      smoothing: 0.5 + smooth * 0.42,
+      streamline: 0.38 + smooth * 0.4,
       simulatePressure: false,
-      start: { taper: width * 0.5 * smooth, cap: true },
-      end: { taper: width * 0.5 * smooth, cap: true },
+      start: { taper: options?.suppressStartTaper ? 0 : width * 1.7, cap: true },
+      end: { taper: options?.suppressEndTaper ? 0 : width * 2.0, cap: true },
     });
     drawPolygonPath(ctx, outline);
   } else {
-    // Ballpoint
+    // Ballpoint: even line, light pressure response, opaque, round ends
+    const pfPoints = points.map((p) => {
+      const centered = 0.5 + (p.pressure - 0.5) * Math.min(0.55, sens * 0.45);
+      return [p.x, p.y, Math.max(0.25, Math.min(0.85, centered))];
+    });
     const outline = getStroke(pfPoints, {
-      size: width * 1.08,
-      thinning: 0.35 * sens,
-      smoothing: 0.4 + smooth * 0.45,
-      streamline: 0.3 + smooth * 0.4,
+      size: width * 1.04,
+      thinning: 0.26 * Math.min(0.75, sens),
+      smoothing: 0.38 + smooth * 0.42,
+      streamline: 0.28 + smooth * 0.36,
       simulatePressure: false,
       start: { taper: 0, cap: true },
       end: { taper: 0, cap: true },
@@ -552,6 +726,140 @@ export function renderSingleStroke(
     drawPolygonPath(ctx, outline);
   }
 
+  ctx.restore();
+}
+
+/**
+ * Returns true when a live stroke can be appended strictly segment-by-segment
+ * without clearing or redrawing previous points.
+ */
+export function isIncrementalSegmentTool(
+  tool: PenToolKind,
+  inputType: StrokeInputType,
+): boolean {
+  if (tool === 'highlighter' || tool === 'fineliner' || tool === 'gel') return true;
+  if (inputType !== 'pen' && tool !== 'calligraphy') return true;
+  return false;
+}
+
+/**
+ * Draws only the newest quadratic segment from a StrokePointBuffer onto the live canvas.
+ */
+export function drawBufferIncrementalSegment(
+  ctx: CanvasRenderingContext2D,
+  buffer: StrokePointBuffer,
+  fromIndex: number,
+  tool: PenToolKind,
+  colour: string,
+  width: number,
+  opacity: number,
+  inputType: StrokeInputType,
+): void {
+  const n = buffer.count;
+  if (n === 0) return;
+
+  const drawWidth =
+    tool === 'fineliner'
+      ? Math.max(0.8, width * 0.82)
+      : tool === 'gel'
+        ? width * 1.18
+        : tool === 'brush' && inputType !== 'pen'
+          ? width * 1.25
+          : tool === 'pencil' && inputType !== 'pen'
+            ? width * 0.95
+            : width;
+
+  ctx.save();
+  ctx.globalAlpha = tool === 'highlighter' ? 1 : opacity;
+  ctx.fillStyle = colour;
+  ctx.strokeStyle = colour;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = drawWidth;
+
+  if (n === 1) {
+    ctx.beginPath();
+    ctx.arc(buffer.x[0], buffer.y[0], Math.max(drawWidth * 0.5, 0.75), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  const start = Math.max(1, fromIndex);
+  ctx.beginPath();
+  for (let i = start; i < n; i += 1) {
+    if (i === 1) {
+      const midX = (buffer.x[0] + buffer.x[1]) * 0.5;
+      const midY = (buffer.y[0] + buffer.y[1]) * 0.5;
+      ctx.moveTo(buffer.x[0], buffer.y[0]);
+      ctx.lineTo(n === 2 ? buffer.x[1] : midX, n === 2 ? buffer.y[1] : midY);
+    } else {
+      const prevMidX = (buffer.x[i - 2] + buffer.x[i - 1]) * 0.5;
+      const prevMidY = (buffer.y[i - 2] + buffer.y[i - 1]) * 0.5;
+      const curMidX = (buffer.x[i - 1] + buffer.x[i]) * 0.5;
+      const curMidY = (buffer.y[i - 1] + buffer.y[i]) * 0.5;
+      ctx.moveTo(prevMidX, prevMidY);
+      ctx.quadraticCurveTo(buffer.x[i - 1], buffer.y[i - 1], curMidX, curMidY);
+      if (i === n - 1) {
+        ctx.lineTo(buffer.x[i], buffer.y[i]);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Stamps a completed stroke directly onto the cached static or highlighter layer canvas
+ * in O(1) without clearing or redrawing existing strokes.
+ */
+export function appendStrokeToCanvas(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeElement,
+  page: Page,
+  canvasPixelWidth: number,
+  canvasPixelHeight: number,
+  dprZoom: number,
+  visLeftCss: number,
+  visTopCss: number,
+  dpr: number,
+  options?: {
+    useDirectAlphaForHighlighter?: boolean;
+    performanceMode?: boolean;
+  },
+): void {
+  if (stroke.tool === 'highlighter') {
+    const scratch = getHighlighterScratch(canvasPixelWidth, canvasPixelHeight);
+    const sctx = scratch?.getContext('2d');
+    if (scratch && sctx) {
+      sctx.save();
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.clearRect(0, 0, scratch.width, scratch.height);
+      sctx.setTransform(dprZoom, 0, 0, dprZoom, -visLeftCss * dpr, -visTopCss * dpr);
+      renderSingleStroke(sctx, stroke, {
+        overrideAlpha: 1,
+        performanceMode: options?.performanceMode,
+      });
+      sctx.restore();
+
+      const darkPaper = isDarkColour(page.paper.colour || '#FFFFFF');
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = stroke.opacity;
+      ctx.globalCompositeOperation = options?.useDirectAlphaForHighlighter
+        ? 'source-over'
+        : darkPaper
+          ? 'screen'
+          : 'multiply';
+      ctx.drawImage(scratch, 0, 0);
+      ctx.restore();
+    }
+    return;
+  }
+
+  ctx.save();
+  ctx.setTransform(dprZoom, 0, 0, dprZoom, -visLeftCss * dpr, -visTopCss * dpr);
+  renderSingleStroke(ctx, stroke, { performanceMode: options?.performanceMode });
   ctx.restore();
 }
 
@@ -801,6 +1109,9 @@ export function buildStrokeElement(
     smoothing?: number;
     pressureSensitivity?: number;
     inputType?: StrokeInputType;
+    nibAngleDeg?: number;
+    customParams?: CustomPenSettings;
+    pressureFeel?: PressureFeel;
   },
 ): StrokeElement {
   const { position, size } = computePointsBounds(points);
@@ -817,6 +1128,9 @@ export function buildStrokeElement(
     smoothing: options?.smoothing ?? 0.55,
     pressureSensitivity: options?.pressureSensitivity ?? 0.75,
     inputType: options?.inputType ?? 'mouse',
+    nibAngleDeg: options?.nibAngleDeg,
+    customParams: options?.customParams ? { ...options.customParams } : undefined,
+    pressureFeel: options?.pressureFeel,
     position,
     size,
     rotation: 0,

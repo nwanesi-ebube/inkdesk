@@ -44,10 +44,13 @@ import type {
   ActiveCanvasTool,
   FloatingToolbarConfig,
   FloatingToolbarDock,
+  PenIconStyle,
+  PenToolKind,
   SelectionMode,
   ShapeKind,
   ToolbarStyle,
 } from '../../types/inkdesk';
+import { PenToolIcon } from '../ink/PenIcons';
 import type { PdfUndoBridge } from '../pdf/PdfDocumentViewer';
 import {
   KEYBOARD_CONTEXT_MENU_EVENT,
@@ -69,6 +72,8 @@ interface FloatingToolbarProps {
   activeTool: ActiveCanvasTool;
   selectionMode: SelectionMode;
   activeShapeKind: ShapeKind;
+  penStyle?: Exclude<PenToolKind, 'highlighter'>;
+  penIconStyle?: PenIconStyle;
   penColour: string;
   penWidth: number;
   highlighterColour: string;
@@ -133,6 +138,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   activeTool,
   selectionMode,
   activeShapeKind,
+  penStyle = 'ballpoint',
+  penIconStyle = 'gallery',
   penColour,
   penWidth,
   highlighterColour,
@@ -629,12 +636,19 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
             if (controlsPdf) pdfBridge?.setTool('pen');
             else onSelectBoardTool('pen');
           }}
-          title="Pen"
+          title={`Pen (${penStyle})`}
           aria-label="Pen"
           aria-pressed={isPenActive}
-          className={toolBtnClass(isPenActive)}
+          className={`${toolBtnClass(isPenActive)} ${penIconStyle === 'gallery' ? 'h-10' : ''}`}
         >
-          <Pen className="h-4 w-4" />
+          <PenToolIcon
+            tool={penStyle}
+            colour={penColour}
+            width={penWidth}
+            style={penIconStyle}
+            active={isPenActive}
+            compact
+          />
           {labelled && <span>Pen</span>}
         </button>
 
@@ -681,9 +695,16 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           title="Highlighter"
           aria-label="Highlighter"
           aria-pressed={isHighlighterActive}
-          className={toolBtnClass(isHighlighterActive)}
+          className={`${toolBtnClass(isHighlighterActive)} ${penIconStyle === 'gallery' ? 'h-10' : ''}`}
         >
-          <Highlighter className="h-4 w-4" />
+          <PenToolIcon
+            tool="highlighter"
+            colour={highlighterColour}
+            width={highlighterWidth}
+            style={penIconStyle}
+            active={isHighlighterActive}
+            compact
+          />
           {labelled && <span>Highlight</span>}
         </button>
 

@@ -109,9 +109,35 @@
     - Registered `"Writing panel"` context menus for Empty canvas (Paste at cursor, Select all, Insert text/equation/table/bookmark/break/import, Switch tool, Paper background, Instruments checkboxes, Zoom, Clear page), Ink/Shapes/Multi-selection (Colour swatches, Thickness choices, Shape fill swatches, Group/Ungroup, Align L/C/R/T/M/B, Rotate 90°, Layer order, Cut/Copy/Duplicate/Delete), Text boxes (Edit, Copy plain text, Bold/Italic/Underline/Strike/Clear formatting/Align/Direction, TipTap table Add/Delete Row & Column & Delete table), Equations (Edit, Copy LaTeX, Colour), Images (Crop, Rotate 90°, Reset size, Replace image…, Open in Reference Viewer, Download), Media (Play/Pause, Download), Attachments/Printouts/Bookmarks/Page breaks, and Measuring Instruments (`Ruler`, `Protractor`, `Compass` rotate/snap/draw full circle/reset/hide + promptless inline modal for exact angle & radius).
     - Migrated Split divider & headers (`"Split layout"`), Canvas page tabs (`"Canvas page tabs"`), Sidebar (`"Sidebar"`), and Floating toolbar (`"Floating toolbar"` with dock placement, collapse, auto-hide, and hide) to the single shared `ContextMenu`.
 
+- **Add-On B — Responsive Ink and Pen Gallery**:
+  - Writing-Path Audit & Network-Free Writing:
+    - Audited `src/` and `index.html`: zero `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, Firebase, Gemini, analytics, or CDN links; fonts (`@fontsource/atkinson-hyperlegible`), `perfect-freehand`, `katex`, `mathlive`, and `pdfjs-dist` are locally bundled.
+    - Isolated online/offline listener in leaf component `OfflineIndicator.tsx` (never triggers canvas re-renders).
+    - Pre-warmed pencil/soft grain textures and `perfect-freehand` code path at startup via `warmInkResources()`.
+    - Eliminated `getBoundingClientRect()` from pointer move / eraser cursor / ruler readout hot paths (replaced with cached `DOMRect` refreshed on resize/scroll/pointer-down).
+    - Eliminated full `InkdeskWorkspace` re-render on pen down/up (uses `isPenDownRef`; only updates React state if `floatingToolbar.autoHide` is enabled).
+  - Fast Input & Incremental Drawing Path (`src/modules/ink/strokeBuffer.ts`, `src/modules/ink/oneEuroFilter.ts`, `src/modules/canvas/PageCanvas.tsx`, `src/modules/ink/inkRenderer.ts`):
+    - Preallocated typed-array `StrokePointBuffer` (`Float64Array`/`Float32Array`) captures raw/coalesced samples with zero per-point object allocations and zero React state updates during strokes.
+    - Feature-detected `pointerrawupdate` (fallback `pointermove`), `getCoalescedEvents`, and short `getPredictedEvents` tail (disabled in Performance Mode).
+    - Feature-detected `{ desynchronized: true }` 2D context on the live overlay canvas with graceful fallback.
+    - Adaptive velocity-aware One Euro Filter (`OneEuroFilter2D`) so smoothing eases off automatically at high pen velocity.
+    - Incremental live segment rendering (uniform pens draw only the newest segment; variable-width pens render a sliding window of up to 32 points).
+    - O(1) pen-up commit via `appendStrokeToCanvas(...)`: stamps completed strokes directly onto the cached static/highlighter canvas and skips full `redrawStaticImmediate()` on stroke commit.
+    - Disables text selection, drag, and `contextmenu` on the drawing surface strictly while the pen is down.
+  - Non-Blocking Autosave (`src/modules/shell/InkdeskWorkspace.tsx`):
+    - Strictly defers IndexedDB saves while `isPenDownRef.current` is true; schedules flushes during idle time (`requestIdleCallback` with `setTimeout` fallback) and batches dirty/new elements only.
+    - Measures IndexedDB write duration and dynamically backs off save frequency (`500 ms` → `1500 ms` → `3000 ms` → `5000 ms`) when saves are slow.
+  - Pens, Pen Gallery & Original Inline SVG Icons (`src/modules/ink/PenIcons.tsx`, `src/modules/ink/PenGalleryBar.tsx`, `src/constants/app.ts`, `src/types/inkdesk.ts`, `src/modules/toolbar/FloatingToolbar.tsx`):
+    - All 8 pens + Highlighter on the same fast engine: `Ballpoint`, `Fountain` (pressure + speed-modulated width with soft ink bloom and taper), `Fineliner` (thin crisp uniform, zero pressure), `Gel` (smooth bold vivid ink), `Brush` (strong pressure range + long pointed tapers), `Calligraphy` (adjustable flat nib angle, default `45°`), `Pencil` (pre-made graphite grain pattern, pressure opacity/width, tilt widens), `Custom` (width range, pressure response, taper, opacity, smoothing, texture), and `Highlighter`.
+    - Per-slot persisted memory (`penSlots`) supporting add, duplicate, rename, delete, reset, and click-again customization flyout.
+    - Original upright inline SVG artwork (not copied from external apps) showing live tip colour & thickness, raised when selected, with three icon styles in `Settings > Appearance` (`Pen gallery`, `Outline icons`, `Tip-and-colour dots`) applied across the Draw menu and Floating Toolbar.
+    - Pressure feel curve (`Soft`, `Medium`, `Firm`) plus live `"Test your pen"` pad in `Settings > Writing` (mouse and touch strictly ignore pressure).
+  - Diagnostics & Performance Mode (`src/modules/ink/inkDiagnostics.ts`, `src/modules/ink/InkDiagnosticsPad.tsx`, `src/modules/settings/SettingsModal.tsx`):
+    - Added `Settings > Developer > Ink test` 10-second scribble pad reporting pointer events/sec, avg & P95 software delay, slowest frames, autosave time, network requests during writing, browser capability flags, explicit notice (*"measures software delay, not screen delay"*), and **Copy report** button.
+    - Added automatic Performance mode offer banner if frames stay `> 12 ms` for >3.2 s while writing, plus manual toggle in Settings (lighter textures, no prediction, DPR capped at `2`; saved ink unchanged).
+
 ## Unfinished
-- None (Days 1–11 and Add-On A completed).
+- None (Days 1–11, Add-On A, and Add-On B completed).
 
 ## Known bugs
-- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Live interactive browser, touch long-press, and graphics-tablet stylus barrel-button verification remain `"Not tested by me, please check"` (no headless browser or tablet hardware in the build environment).
-
+- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Hardware graphics-tablet latency, 3G/offline comparison, and 3,000-stroke interactive browser verification remain `"Not tested by me, please check"` (no headless browser or tablet hardware in the build environment).

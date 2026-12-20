@@ -79,6 +79,8 @@ import {
   APP_NAME,
   AUTOSAVE_DELAY_MS,
   DAY1_PEN_COLOURS,
+  DEFAULT_CUSTOM_PEN,
+  DEFAULT_PEN_SLOTS,
   ERASER_SIZE_PRESETS,
   HIGHLIGHTER_COLOURS,
   HIGHLIGHTER_WIDTH_PRESETS,
@@ -118,6 +120,7 @@ import type {
   PageBreakElement,
   PageElement,
   PageOrientation,
+  PenSlot,
   PageSizePreset,
   PageSortBy,
   PageTemplateId,
@@ -251,6 +254,8 @@ import {
   extractPlainTextFromJson,
 } from '../text/tiptapExtensions';
 import { FloatingToolbar } from '../toolbar/FloatingToolbar';
+import { inkDiagnostics } from '../ink/inkDiagnostics';
+import { PenGalleryBar } from '../ink/PenGalleryBar';
 import { ClearPageDialog, ConfirmDialog, type ClearScope } from './ConfirmDialog';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -439,6 +444,11 @@ export const InkdeskWorkspace: React.FC = () => {
   }, [fitMetrics]);
   const [screenRecorderOpen, setScreenRecorderOpen] = useState(false);
   const [isPenDown, setIsPenDown] = useState(false);
+  const isPenDownRef = useRef(false);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [perfSuggestionVisible, setPerfSuggestionVisible] = useState(false);
+  const autosaveBackoffMsRef = useRef<number>(AUTOSAVE_DELAY_MS);
   const screenRecordingSupported = useMemo(() => isScreenRecordingSupported(), []);
 
   // Day 10: Export, Import, Printing & Full Settings
@@ -463,6 +473,12 @@ export const InkdeskWorkspace: React.FC = () => {
   useEffect(() => {
     isReadOnlyRef.current = isReadOnly;
   }, [isReadOnly]);
+
+  useEffect(() => {
+    return inkDiagnostics.onSlowFrames(() => {
+      setPerfSuggestionVisible(true);
+    });
+  }, []);
 
   // Apply theme and accessible interface font size (>= 14 px) whenever settings change
   useEffect(() => {
@@ -490,6 +506,16 @@ export const InkdeskWorkspace: React.FC = () => {
   const flushSave = useCallback(async () => {
     if (isReadOnlyRef.current) return;
     if (isSavingRef.current) return;
+    // Never hit IndexedDB while the stylus/pen is actively down
+    if (isPenDownRef.current) {
+      if (autosaveTimerRef.current === null) {
+        autosaveTimerRef.current = window.setTimeout(() => {
+          autosaveTimerRef.current = null;
+          void flushSave();
+        }, autosaveBackoffMsRef.current);
+      }
+      return;
+    }
 
     const p = pendingRef.current;
     const hasWork =
@@ -510,6 +536,7 @@ export const InkdeskWorkspace: React.FC = () => {
     pendingRef.current = createEmptyPending();
     isSavingRef.current = true;
     setSaveStatus((prev) => ({ ...prev, kind: 'saving', message: 'Saving…' }));
+    const saveStartMs = performance.now();
 
     try {
       await storageRepository.saveSnapshot({
@@ -523,6 +550,19 @@ export const InkdeskWorkspace: React.FC = () => {
         permanentlyDeletedPageIds: Array.from(batch.permDeletedPages),
         settings: batch.settings ?? undefined,
       });
+
+      const saveElapsedMs = performance.now() - saveStartMs;
+      inkDiagnostics.recordSave(saveElapsedMs);
+      // Dynamically reduce save frequency if IndexedDB writes are slow so ink never stalls
+      if (saveElapsedMs > 120) {
+        autosaveBackoffMsRef.current = 5000;
+      } else if (saveElapsedMs > 60) {
+        autosaveBackoffMsRef.current = 3000;
+      } else if (saveElapsedMs > 30) {
+        autosaveBackoffMsRef.current = 1500;
+      } else {
+        autosaveBackoffMsRef.current = AUTOSAVE_DELAY_MS;
+      }
 
       const now = Date.now();
       setSaveStatus({ kind: 'saved', message: 'Saved', lastSavedAt: now });
@@ -557,7 +597,7 @@ export const InkdeskWorkspace: React.FC = () => {
         autosaveTimerRef.current = window.setTimeout(() => {
           autosaveTimerRef.current = null;
           void flushSave();
-        }, AUTOSAVE_DELAY_MS);
+        }, autosaveBackoffMsRef.current);
       }
     }
   }, []);
@@ -567,14 +607,48 @@ export const InkdeskWorkspace: React.FC = () => {
     if (autosaveTimerRef.current !== null) {
       window.clearTimeout(autosaveTimerRef.current);
     }
-    setSaveStatus((prev) =>
-      prev.kind === 'error' ? prev : { ...prev, kind: 'saving', message: 'Saving…' },
-    );
+    const delay = autosaveBackoffMsRef.current;
     autosaveTimerRef.current = window.setTimeout(() => {
       autosaveTimerRef.current = null;
-      void flushSave();
-    }, AUTOSAVE_DELAY_MS);
+      if (isPenDownRef.current) {
+        // Defer until pen lifts
+        scheduleSave();
+        return;
+      }
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(() => {
+          void flushSave();
+        }, { timeout: 1500 });
+      } else {
+        void flushSave();
+      }
+    }, delay);
   }, [flushSave]);
+
+  const handlePenActivityChange = useCallback(
+    (down: boolean) => {
+      isPenDownRef.current = down;
+      // Only trigger React state update if floating toolbar auto-hide needs it
+      if (settingsRef.current.floatingToolbar?.autoHide) {
+        setIsPenDown(down);
+      }
+      if (!down) {
+        const p = pendingRef.current;
+        if (
+          p.elements.size > 0 ||
+          p.deletedElementIds.size > 0 ||
+          p.settings !== null ||
+          p.pages.size > 0
+        ) {
+          scheduleSave();
+        }
+      }
+    },
+    [scheduleSave],
+  );
 
   // Load workspace from IndexedDB + start tab lock + persistent storage
   const loadFromStorage = useCallback(async () => {
@@ -6820,6 +6894,111 @@ export const InkdeskWorkspace: React.FC = () => {
                       </div>
 
                       <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+
+                      {/* Add-On B: Pen Gallery with original inline SVG icons */}
+                      <PenGalleryBar
+                        slots={settings.penSlots ?? DEFAULT_PEN_SLOTS}
+                        activeSlotId={settings.activePenSlotId ?? null}
+                        iconStyle={settings.penIconStyle ?? 'gallery'}
+                        isPenOrHighlighterActive={activeTool === 'pen' || activeTool === 'highlighter'}
+                        disabled={isReadOnly}
+                        onSelectSlot={(slot: PenSlot) => {
+                          if (slot.tool === 'highlighter') {
+                            updateSettings({
+                              activeTool: 'highlighter',
+                              activePenSlotId: slot.id,
+                              highlighterColour: slot.colour,
+                              highlighterWidth: slot.width,
+                              highlighterOpacity: slot.opacity,
+                            });
+                          } else {
+                            updateSettings({
+                              activeTool: 'pen',
+                              activePenSlotId: slot.id,
+                              activePenStyle: slot.tool,
+                              defaultPenColour: slot.colour,
+                              defaultPenWidth: slot.width,
+                              penOpacity: slot.opacity,
+                              ...(slot.nibAngleDeg !== undefined
+                                ? { calligraphyNibAngleDeg: slot.nibAngleDeg }
+                                : {}),
+                              ...(slot.pressureSensitivity !== undefined
+                                ? { penPressureSensitivity: slot.pressureSensitivity }
+                                : {}),
+                              ...(slot.smoothing !== undefined
+                                ? { penSmoothing: slot.smoothing }
+                                : {}),
+                              ...(slot.custom ? { customPen: { ...slot.custom } } : {}),
+                            });
+                          }
+                        }}
+                        onUpdateSlot={(slotId, patch) => {
+                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
+                          const nextList = list.map((s) => (s.id === slotId ? { ...s, ...patch } : s));
+                          const updated = nextList.find((s) => s.id === slotId);
+                          const settingsPatch: Partial<AppSettings> = { penSlots: nextList };
+                          if (updated && settings.activePenSlotId === slotId) {
+                            if (updated.tool === 'highlighter') {
+                              settingsPatch.highlighterColour = updated.colour;
+                              settingsPatch.highlighterWidth = updated.width;
+                              settingsPatch.highlighterOpacity = updated.opacity;
+                            } else {
+                              settingsPatch.defaultPenColour = updated.colour;
+                              settingsPatch.defaultPenWidth = updated.width;
+                              settingsPatch.penOpacity = updated.opacity;
+                              if (updated.nibAngleDeg !== undefined) {
+                                settingsPatch.calligraphyNibAngleDeg = updated.nibAngleDeg;
+                              }
+                              if (updated.custom) {
+                                settingsPatch.customPen = { ...updated.custom };
+                              }
+                            }
+                          }
+                          updateSettings(settingsPatch);
+                        }}
+                        onAddSlot={(created) => {
+                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
+                          updateSettings({ penSlots: [...list, created] });
+                        }}
+                        onDuplicateSlot={(src) => {
+                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
+                          const copy: PenSlot = {
+                            ...src,
+                            id: `slot-${crypto.randomUUID().slice(0, 8)}`,
+                            name: `${src.name} copy`.slice(0, 24),
+                            custom: src.custom ? { ...src.custom } : undefined,
+                          };
+                          updateSettings({ penSlots: [...list, copy], activePenSlotId: copy.id });
+                        }}
+                        onDeleteSlot={(slotId) => {
+                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
+                          if (list.length <= 1) return;
+                          const nextList = list.filter((s) => s.id !== slotId);
+                          updateSettings({
+                            penSlots: nextList,
+                            activePenSlotId:
+                              settings.activePenSlotId === slotId
+                                ? nextList[0]?.id ?? null
+                                : settings.activePenSlotId,
+                          });
+                        }}
+                        onResetSlots={() => {
+                          const defaults = DEFAULT_PEN_SLOTS.map((s) => ({
+                            ...s,
+                            custom: s.custom ? { ...s.custom } : { ...DEFAULT_CUSTOM_PEN },
+                          }));
+                          updateSettings({
+                            penSlots: defaults,
+                            activePenSlotId: defaults[0].id,
+                            activePenStyle: 'ballpoint',
+                            defaultPenColour: defaults[0].colour,
+                            defaultPenWidth: defaults[0].width,
+                            penOpacity: defaults[0].opacity,
+                          });
+                        }}
+                      />
+
+                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
                     </>
                   )}
 
@@ -8888,6 +9067,10 @@ export const InkdeskWorkspace: React.FC = () => {
                     compass={compassState}
                     fingerAction={settings.fingerAction ?? 'draw'}
                     penOnlyMode={settings.penOnlyMode ?? false}
+                    pressureFeel={settings.pressureFeel ?? 'medium'}
+                    performanceMode={settings.performanceMode ?? false}
+                    calligraphyNibAngleDeg={settings.calligraphyNibAngleDeg ?? 45}
+                    customPen={settings.customPen}
                     viewport={activeViewport}
                     autoFitInitial={
                       viewports[activePage.id]?.zoom === undefined &&
@@ -8938,7 +9121,7 @@ export const InkdeskWorkspace: React.FC = () => {
                       void handleInsertPdfAsPrintout(att.assetId, att.fileName, att.position)
                     }
                     onDropFiles={(files, pt) => void handleIngestFiles(files, pt)}
-                    onPenActivityChange={setIsPenDown}
+                    onPenActivityChange={handlePenActivityChange}
                     onResolveContextMenu={handleResolveCanvasContextMenu}
                   />
                   <PageTabsBar
@@ -9505,6 +9688,8 @@ export const InkdeskWorkspace: React.FC = () => {
           activeTool={settings.activeTool ?? 'pen'}
           selectionMode={settings.selectionMode ?? 'lasso'}
           activeShapeKind={settings.activeShapeKind ?? 'rectangle'}
+          penStyle={settings.activePenStyle ?? 'ballpoint'}
+          penIconStyle={settings.penIconStyle ?? 'gallery'}
           penColour={settings.defaultPenColour}
           penWidth={settings.defaultPenWidth}
           highlighterColour={settings.highlighterColour ?? HIGHLIGHTER_COLOURS[0].value}
@@ -9631,6 +9816,36 @@ export const InkdeskWorkspace: React.FC = () => {
             aria-label="Dismiss notification"
           >
             ✕
+          </button>
+        </div>
+      )}
+      {perfSuggestionVisible && !settings.performanceMode && (
+        <div
+          role="status"
+          className="fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-amber-500/50 bg-[var(--ink-surface)] px-4 py-2.5 text-xs shadow-2xl"
+        >
+          <span>
+            Slow ink frames detected (&gt;12 ms). Turn on <strong>Performance mode</strong> for smoother writing?
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              updateSettings({ performanceMode: true });
+              setPerfSuggestionVisible(false);
+            }}
+            className="rounded-md bg-[var(--ink-accent)] px-2.5 py-1 font-semibold text-white"
+          >
+            Enable
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPerfSuggestionVisible(false);
+              inkDiagnostics.resetSlowFrameNotification();
+            }}
+            className="rounded-md border border-[var(--ink-border)] px-2 py-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+          >
+            Dismiss
           </button>
         </div>
       )}
