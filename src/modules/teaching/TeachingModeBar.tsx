@@ -97,7 +97,7 @@ export const TeachingModeBar: React.FC<TeachingModeBarProps> = ({
   return (
     <header
       aria-label="Teaching and presentation controls"
-      className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-2 sm:px-3 py-1.5 text-xs shadow-sm backdrop-blur-sm"
+      className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 py-1.5 text-xs shadow-sm"
     >
       {/* Left: Page navigation (PageUp / PageDown + clickable arrows) */}
       <div className="flex items-center gap-1.5">

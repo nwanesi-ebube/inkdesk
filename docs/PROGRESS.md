@@ -136,8 +136,42 @@
     - Added `Settings > Developer > Ink test` 10-second scribble pad reporting pointer events/sec, avg & P95 software delay, slowest frames, autosave time, network requests during writing, browser capability flags, explicit notice (*"measures software delay, not screen delay"*), and **Copy report** button.
     - Added automatic Performance mode offer banner if frames stay `> 12 ms` for >3.2 s while writing, plus manual toggle in Settings (lighter textures, no prediction, DPR capped at `2`; saved ink unchanged).
 
+- **Add-On C — Writes Like Paper (Cursor Sync, Ink Trail, Deeper Diagnostics)**
+  - Root Causes Found from Previous Diagnostics (`286 ms` avg / `473 ms` max autosave & slow-motion feel):
+    - `saveSnapshot()` opened a 5-store Dexie read-write transaction with default `durability: 'strict'` (forced OS `fsync`) even for a single stroke.
+    - `flushSave()` triggered `setSaveStatus(...)` React state updates on the main workspace component during background stroke saves.
+    - `PageThumbnail.tsx` re-rendered thumbnails inside `requestAnimationFrame` immediately after every stroke commit.
+    - `FloatingToolbar.tsx`, `TeachingModeBar.tsx`, `ScreenRecorderBar.tsx`, and `PageCanvas.tsx` used CSS `backdrop-blur-*` and CSS `mix-blend-mode` / toggling `opacity` on overlapping layers.
+  - Deeper Diagnostics (`src/modules/ink/inkDiagnostics.ts`, `src/modules/ink/InkDiagnosticsPad.tsx`):
+    - Added max delay, count of delays `> 33 ms`, pen-down-only sample rate & longest gap between samples.
+    - Added frame intervals (avg, P95, longest), estimated screen refresh rate (Hz), and dropped frames.
+    - Added `PerformanceObserver` `'longtask'` tracking (`> 50 ms`) with nearest probable cause (`autosave`, `render`, or `other`).
+    - Added **ink behind pen** distance in screen pixels (avg & max) per frame between newest raw pen position and drawn ink end.
+    - Split autosave timings into **main-thread dispatch time** vs **total commit time**.
+    - Added **overlapping layer scanner** reporting element label, device-pixel size, and CSS effects (`mix-blend-mode`, `filter`, `backdrop-filter`, `opacity < 1`, `transform`, `animation`).
+    - Added **environment readout**: iframe status, browser & version, GPU/WebGL renderer (flagging software rendering), DPR, CPU cores, battery state (where available), delegated ink trail status, and current Writing Feel snapshot.
+    - Added Draw timing A/B toggle (`rAF` vs `Raw handler`) directly above the test pad and kept **Copy report**.
+  - Cursor Sync & Reduced Real Latency (`src/modules/canvas/PageCanvas.tsx`):
+    - Added `Pen tip` cursor (default for stylus; mouse keeps system pointer unless opted in), `Crosshair`, and `System cursor`. When `Pen tip` is active, the system cursor is hidden over the page and a tip marker (following pen width) is drawn on the **same live canvas** as the ink while hovering and writing.
+    - Added feature-detected **delegated OS ink trail** (`navigator.ink.requestPresenter({ presentationArea: liveCanvas })`), automatically skipping highlighter, pencil, translucent (`opacity < 0.99`), and textured custom pens, with silent error fallback.
+    - Added adaptive **prediction** (`Off`, `Light`, `Strong`) capped at measured delay (`<= 30 ms`), cleared every frame, and suppressed on sharp curves (`> 35°`), slowdowns (`> 45%`), and pen-up.
+    - Added **smoothing** (`Off`, `Light`, `Medium`, `Strong`) where the live stroke always draws its final segment straight to the newest **raw** pointer position and flushes cleanly at pen-up.
+    - Added **draw timing** switch (`rAF` vs `Raw handler`) selectable in Settings and the Ink test.
+    - Added **dirty-rectangle clearing** on the live canvas, capped canvas DPR strictly at `2`, and capped canvas dimensions at `<= 8192 px`.
+  - Clean Compositing Layers (`src/modules/toolbar/FloatingToolbar.tsx`, `src/modules/teaching/TeachingModeBar.tsx`, `src/modules/teaching/ScreenRecorderBar.tsx`, `src/modules/canvas/PageCanvas.tsx`):
+    - Removed `backdrop-blur-*` from floating toolbar, restore handle, collapsed button, teaching mode bar, screen recorder bar, drag overlay, and blank-page card.
+    - Removed CSS `mix-blend-mode` from `highlighterCanvasRef` and CSS `mix-blend-mode` / `opacity` toggling from `liveCanvasRef`; highlighter blending now runs solely inside canvas with direct alpha.
+  - Tiny, Invisible Autosave (`src/modules/storage/storageAdapter.ts`, `src/modules/storage/repository.ts`, `src/modules/shell/InkdeskWorkspace.tsx`, `src/modules/notebooks/PageThumbnail.tsx`, `src/constants/app.ts`):
+    - Added `saveElementsRelaxed(...)` using a single-store native IndexedDB transaction on `'elements'` with `{ durability: 'relaxed' }` (with safe fallback), measuring main-thread and commit durations separately.
+    - Background element-only saves no longer call `setSaveStatus(...)` (zero workspace re-render while writing).
+    - Raised `AUTOSAVE_DELAY_MS` to `1500 ms` idle after pen lift while retaining immediate flush on `visibilitychange` / `pagehide`.
+    - Deferred `PageThumbnail` canvas redraws until at least `2000 ms` after the last committed stroke.
+  - Writing Feel Settings (`src/types/inkdesk.ts`, `src/constants/app.ts`, `src/modules/settings/SettingsModal.tsx`):
+    - Added `Settings > Writing > Feel` with presets (`Natural` default, `Smooth`, `Fastest`, auto `Custom` on edit) and instant-apply persisted controls for cursor style, mouse cursor option, prediction, smoothing, `desynchronized`, delegated ink trail, draw timing, and performance mode.
+
 ## Unfinished
-- None (Days 1–11, Add-On A, and Add-On B completed).
+- None (Days 1–11 and Add-Ons A, B, and C completed).
 
 ## Known bugs
-- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Hardware graphics-tablet latency, 3G/offline comparison, and 3,000-stroke interactive browser verification remain `"Not tested by me, please check"` (no headless browser or tablet hardware in the build environment).
+- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Physical graphics-tablet feel, `navigator.ink` OS trail activation, real `saveElementsRelaxed` main-thread/commit latency, `rAF` vs `Raw handler` comparison on target hardware, and 3,000-stroke live canvas testing must be checked on your device (no headless browser or tablet hardware in the build environment).
+

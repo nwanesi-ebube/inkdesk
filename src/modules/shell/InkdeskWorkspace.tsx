@@ -81,6 +81,7 @@ import {
   DAY1_PEN_COLOURS,
   DEFAULT_CUSTOM_PEN,
   DEFAULT_PEN_SLOTS,
+  DEFAULT_WRITING_FEEL,
   ERASER_SIZE_PRESETS,
   HIGHLIGHTER_COLOURS,
   HIGHLIGHTER_WIDTH_PRESETS,
@@ -535,37 +536,65 @@ export const InkdeskWorkspace: React.FC = () => {
     const batch = pendingRef.current;
     pendingRef.current = createEmptyPending();
     isSavingRef.current = true;
-    setSaveStatus((prev) => ({ ...prev, kind: 'saving', message: 'Saving…' }));
+
+    const elementsOnly =
+      batch.notebooks.size === 0 &&
+      batch.sections.size === 0 &&
+      batch.pages.size === 0 &&
+      batch.permDeletedNotebooks.size === 0 &&
+      batch.permDeletedSections.size === 0 &&
+      batch.permDeletedPages.size === 0 &&
+      batch.settings === null &&
+      (batch.elements.size > 0 || batch.deletedElementIds.size > 0);
+
+    // Avoid full workspace React re-render during silent background ink element autosaves
+    if (!elementsOnly) {
+      setSaveStatus((prev) => ({ ...prev, kind: 'saving', message: 'Saving…' }));
+    }
+
     const saveStartMs = performance.now();
-
     try {
-      await storageRepository.saveSnapshot({
-        notebooks: Array.from(batch.notebooks.values()),
-        sections: Array.from(batch.sections.values()),
-        pages: Array.from(batch.pages.values()),
-        elements: Array.from(batch.elements.values()),
-        deletedElementIds: Array.from(batch.deletedElementIds),
-        permanentlyDeletedNotebookIds: Array.from(batch.permDeletedNotebooks),
-        permanentlyDeletedSectionIds: Array.from(batch.permDeletedSections),
-        permanentlyDeletedPageIds: Array.from(batch.permDeletedPages),
-        settings: batch.settings ?? undefined,
-      });
+      let mainThreadMs = 0;
+      let commitMs = 0;
+      if (elementsOnly) {
+        const res = await storageRepository.saveElementsRelaxed(
+          Array.from(batch.elements.values()),
+          Array.from(batch.deletedElementIds),
+        );
+        mainThreadMs = res.mainThreadMs;
+        commitMs = res.commitMs;
+      } else {
+        const dispatchStart = performance.now();
+        const savePromise = storageRepository.saveSnapshot({
+          notebooks: Array.from(batch.notebooks.values()),
+          sections: Array.from(batch.sections.values()),
+          pages: Array.from(batch.pages.values()),
+          elements: Array.from(batch.elements.values()),
+          deletedElementIds: Array.from(batch.deletedElementIds),
+          permanentlyDeletedNotebookIds: Array.from(batch.permDeletedNotebooks),
+          permanentlyDeletedSectionIds: Array.from(batch.permDeletedSections),
+          permanentlyDeletedPageIds: Array.from(batch.permDeletedPages),
+          settings: batch.settings ?? undefined,
+        });
+        mainThreadMs = performance.now() - dispatchStart;
+        await savePromise;
+        commitMs = performance.now() - saveStartMs;
+      }
 
-      const saveElapsedMs = performance.now() - saveStartMs;
-      inkDiagnostics.recordSave(saveElapsedMs);
-      // Dynamically reduce save frequency if IndexedDB writes are slow so ink never stalls
-      if (saveElapsedMs > 120) {
-        autosaveBackoffMsRef.current = 5000;
-      } else if (saveElapsedMs > 60) {
-        autosaveBackoffMsRef.current = 3000;
-      } else if (saveElapsedMs > 30) {
-        autosaveBackoffMsRef.current = 1500;
+      inkDiagnostics.recordSaveDetailed(mainThreadMs, commitMs);
+      // Dynamically adjust backoff only if main-thread or commit time is high
+      if (commitMs > 180) {
+        autosaveBackoffMsRef.current = 4000;
+      } else if (commitMs > 80) {
+        autosaveBackoffMsRef.current = 2500;
       } else {
         autosaveBackoffMsRef.current = AUTOSAVE_DELAY_MS;
       }
 
-      const now = Date.now();
-      setSaveStatus({ kind: 'saved', message: 'Saved', lastSavedAt: now });
+      if (!elementsOnly) {
+        const now = Date.now();
+        setSaveStatus({ kind: 'saved', message: 'Saved', lastSavedAt: now });
+      }
     } catch (err) {
       // Restore failed batch back into pending so nothing is lost
       batch.notebooks.forEach((v, k) => pendingRef.current.notebooks.set(k, v));
@@ -1699,6 +1728,7 @@ export const InkdeskWorkspace: React.FC = () => {
         pendingRef.current.deletedElementIds.delete(el.id);
         pendingRef.current.elements.set(el.id, el);
       });
+      inkDiagnostics.recordStrokeCommitted();
       setHistoryRevision((r) => r + 1);
       scheduleSave();
     },
@@ -9069,6 +9099,7 @@ export const InkdeskWorkspace: React.FC = () => {
                     penOnlyMode={settings.penOnlyMode ?? false}
                     pressureFeel={settings.pressureFeel ?? 'medium'}
                     performanceMode={settings.performanceMode ?? false}
+                    writingFeel={settings.writingFeel ?? DEFAULT_WRITING_FEEL}
                     calligraphyNibAngleDeg={settings.calligraphyNibAngleDeg ?? 45}
                     customPen={settings.customPen}
                     viewport={activeViewport}
@@ -9830,7 +9861,15 @@ export const InkdeskWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              updateSettings({ performanceMode: true });
+              updateSettings({
+                performanceMode: true,
+                writingFeel: {
+                  ...DEFAULT_WRITING_FEEL,
+                  ...(settings.writingFeel ?? {}),
+                  performanceMode: true,
+                  preset: 'custom',
+                },
+              });
               setPerfSuggestionVisible(false);
             }}
             className="rounded-md bg-[var(--ink-accent)] px-2.5 py-1 font-semibold text-white"

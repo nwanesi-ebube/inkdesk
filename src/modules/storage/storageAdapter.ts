@@ -31,6 +31,11 @@ export interface SnapshotPatch {
   settings?: AppSettings;
 }
 
+export interface SaveElementsResult {
+  mainThreadMs: number;
+  commitMs: number;
+}
+
 /**
  * Storage abstraction isolating all notebook persistence behind one interface
  * so local IndexedDB can later be wrapped or swapped for cloud sync without
@@ -46,6 +51,10 @@ export interface NotebookStorageAdapter {
   getSettings(): Promise<AppSettings | undefined>;
   saveMeta(key: string, value: number | string): Promise<void>;
   saveSnapshot(snapshot: SnapshotPatch): Promise<void>;
+  saveElementsRelaxed(
+    elements: PageElement[],
+    deletedElementIds?: string[],
+  ): Promise<SaveElementsResult>;
   getAssetsByIds(ids: readonly string[]): Promise<Asset[]>;
   saveAssets(assets: readonly Asset[]): Promise<void>;
   getPdfDocuments(): Promise<PdfDocument[]>;
@@ -130,6 +139,66 @@ export const indexedDbStorageAdapter: NotebookStorageAdapter = {
         }
       },
     );
+  },
+
+  async saveElementsRelaxed(
+    elements: PageElement[],
+    deletedElementIds: string[] = [],
+  ): Promise<SaveElementsResult> {
+    if (elements.length === 0 && deletedElementIds.length === 0) {
+      return { mainThreadMs: 0, commitMs: 0 };
+    }
+
+    const totalStart = performance.now();
+    const idb = typeof db.backendDB === 'function' ? db.backendDB() : null;
+
+    if (idb) {
+      try {
+        const dispatchStart = performance.now();
+        let tx: IDBTransaction;
+        try {
+          tx = idb.transaction(['elements'], 'readwrite', {
+            durability: 'relaxed',
+          } as IDBTransactionOptions);
+        } catch {
+          tx = idb.transaction(['elements'], 'readwrite');
+        }
+        const store = tx.objectStore('elements');
+
+        const commitPromise = new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
+          tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+        });
+
+        for (let i = 0; i < elements.length; i += 1) {
+          store.put(elements[i]);
+        }
+        for (let i = 0; i < deletedElementIds.length; i += 1) {
+          store.delete(deletedElementIds[i]);
+        }
+        const mainThreadMs = performance.now() - dispatchStart;
+
+        await commitPromise;
+        const commitMs = performance.now() - totalStart;
+        return { mainThreadMs, commitMs };
+      } catch {
+        // Fall through to Dexie single-table transaction fallback
+      }
+    }
+
+    const fallbackDispatchStart = performance.now();
+    const ops: Promise<unknown>[] = [];
+    if (elements.length > 0) {
+      ops.push(db.elements.bulkPut(elements));
+    }
+    if (deletedElementIds.length > 0) {
+      ops.push(db.elements.bulkDelete(deletedElementIds));
+    }
+    const mainThreadMs = performance.now() - fallbackDispatchStart;
+    await Promise.all(ops);
+    const commitMs = performance.now() - totalStart;
+    return { mainThreadMs, commitMs };
   },
 
   async getAssetsByIds(ids: readonly string[]): Promise<Asset[]> {

@@ -238,7 +238,7 @@ export const ScreenRecorderBar: React.FC<ScreenRecorderBarProps> = ({ open, onCl
     <div
       role="region"
       aria-label="Screen recorder"
-      className="fixed right-4 bottom-16 z-50 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 p-3.5 text-xs text-[var(--ink-text)] shadow-2xl backdrop-blur-md"
+      className="fixed right-4 bottom-16 z-50 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3.5 text-xs text-[var(--ink-text)] shadow-2xl"
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-semibold">

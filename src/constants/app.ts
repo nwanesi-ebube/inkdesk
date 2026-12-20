@@ -87,6 +87,51 @@ export const DEFAULT_CUSTOM_PEN = {
   texture: 'none' as const,
 };
 
+export const DEFAULT_WRITING_FEEL = {
+  preset: 'natural' as const,
+  cursorStyle: 'pen-tip' as const,
+  applyCursorToMouse: false,
+  prediction: 'light' as const,
+  smoothing: 'light' as const,
+  desynchronized: true,
+  delegatedInkTrail: true,
+  drawTiming: 'raf' as const,
+  performanceMode: false,
+};
+
+export const WRITING_FEEL_PRESETS = {
+  natural: {
+    label: 'Natural',
+    description: 'Pen-tip marker, light prediction & smoothing, ink trail on',
+    config: { ...DEFAULT_WRITING_FEEL },
+  },
+  smooth: {
+    label: 'Smooth',
+    description: 'Medium smoothing for neat handwriting with gentle prediction',
+    config: {
+      ...DEFAULT_WRITING_FEEL,
+      preset: 'smooth' as const,
+      prediction: 'light' as const,
+      smoothing: 'medium' as const,
+      delegatedInkTrail: true,
+    },
+  },
+  fastest: {
+    label: 'Fastest',
+    description: 'Zero smoothing, light prediction, Performance mode enabled',
+    config: {
+      ...DEFAULT_WRITING_FEEL,
+      preset: 'fastest' as const,
+      prediction: 'light' as const,
+      smoothing: 'off' as const,
+      desynchronized: true,
+      delegatedInkTrail: true,
+      drawTiming: 'raw' as const,
+      performanceMode: true,
+    },
+  },
+} as const;
+
 export const DEFAULT_PEN_SLOTS = [
   {
     id: 'slot-ballpoint',
@@ -231,4 +276,4 @@ export const PAPER_PATTERN_OPTIONS = [
 
 export const MIN_ZOOM = 0.25;
 export const MAX_ZOOM = 4.0;
-export const AUTOSAVE_DELAY_MS = 500;
+export const AUTOSAVE_DELAY_MS = 1500;

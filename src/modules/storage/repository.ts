@@ -3,6 +3,7 @@ import {
   DAY1_PEN_WIDTHS,
   DEFAULT_CUSTOM_PEN,
   DEFAULT_PEN_SLOTS,
+  DEFAULT_WRITING_FEEL,
   ERASER_SIZE_PRESETS,
   HIGHLIGHTER_COLOURS,
   HIGHLIGHTER_WIDTH_PRESETS,
@@ -26,11 +27,12 @@ import { createDefaultShortcuts } from '../settings/shortcuts';
 import {
   indexedDbStorageAdapter,
   type NotebookStorageAdapter,
+  type SaveElementsResult,
   type SnapshotPatch,
   type WorkspaceSnapshot,
 } from './storageAdapter';
 
-export type { WorkspaceSnapshot };
+export type { SaveElementsResult, WorkspaceSnapshot };
 
 let activeAdapter: NotebookStorageAdapter = indexedDbStorageAdapter;
 
@@ -143,6 +145,7 @@ export function createDefaultSettings(): AppSettings {
     penIconStyle: 'gallery',
     pressureFeel: 'medium',
     performanceMode: false,
+    writingFeel: { ...DEFAULT_WRITING_FEEL },
     calligraphyNibAngleDeg: 45,
     customPen: { ...DEFAULT_CUSTOM_PEN },
     penSlots: DEFAULT_PEN_SLOTS.map((slot) => ({
@@ -340,6 +343,10 @@ export const storageRepository = {
         ...createDefaultShortcuts(),
         ...(storedSettings?.shortcuts ?? {}),
       },
+      writingFeel: {
+        ...DEFAULT_WRITING_FEEL,
+        ...(storedSettings?.writingFeel ?? {}),
+      },
     };
 
     const activeNotebooks = notebooks.filter((n) => n.deletedAt === null);
@@ -379,5 +386,12 @@ export const storageRepository = {
 
   async saveSnapshot(snapshot: SnapshotPatch): Promise<void> {
     await activeAdapter.saveSnapshot(snapshot);
+  },
+
+  async saveElementsRelaxed(
+    elements: PageElement[],
+    deletedElementIds?: string[],
+  ): Promise<SaveElementsResult> {
+    return activeAdapter.saveElementsRelaxed(elements, deletedElementIds);
   },
 };

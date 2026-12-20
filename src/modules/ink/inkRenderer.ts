@@ -893,6 +893,7 @@ export function renderPageElementsVisible(
   dpr: number,
   mode: RenderLayerMode = 'all',
   useDirectAlphaForHighlighter = false,
+  performanceMode = false,
 ): void {
   const ordered = [...elements].sort((a, b) => a.layerOrder - b.layerOrder);
   const highlighterStrokes: StrokeElement[] = [];
@@ -1036,7 +1037,7 @@ export function renderPageElementsVisible(
         sctx.setTransform(1, 0, 0, 1, 0, 0);
         sctx.clearRect(0, 0, scratch.width, scratch.height);
         sctx.setTransform(dprZoom, 0, 0, dprZoom, -visLeftCss * dpr, -visTopCss * dpr);
-        renderSingleStroke(sctx, hl, { overrideAlpha: 1 });
+        renderSingleStroke(sctx, hl, { overrideAlpha: 1, performanceMode });
         sctx.restore();
 
         ctx.save();
@@ -1061,7 +1062,7 @@ export function renderPageElementsVisible(
       if (el.type === 'shape') {
         renderShapeElement(ctx, el);
       } else {
-        renderSingleStroke(ctx, el);
+        renderSingleStroke(ctx, el, { performanceMode });
       }
     }
     ctx.restore();

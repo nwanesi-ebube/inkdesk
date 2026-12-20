@@ -395,7 +395,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         style={handleStyle}
         title="Show floating toolbar (F)"
         aria-label="Show floating toolbar"
-        className="fixed z-40 inline-flex items-center gap-1.5 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-3 py-1.5 text-xs font-semibold text-[var(--ink-text)] shadow-lg backdrop-blur-sm hover:border-[var(--ink-accent)]"
+        className="fixed z-40 inline-flex items-center gap-1.5 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-text)] shadow-lg hover:border-[var(--ink-accent)]"
       >
         <Eye className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
         <span>Toolbar</span>
@@ -552,7 +552,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         onTouchEnd={clearLongPress}
         onTouchCancel={clearLongPress}
         style={containerPositionStyle}
-        className="fixed z-40 flex items-center gap-1 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 p-1 shadow-xl backdrop-blur-sm"
+        className="fixed z-40 flex items-center gap-1 rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)] p-1 shadow-xl"
       >
         <button
           type="button"
@@ -604,7 +604,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       onTouchCancel={clearLongPress}
       aria-label={`Floating toolbar (${controlsPdf ? 'controlling Reference PDF' : 'controlling Writing board'})`}
       style={containerPositionStyle}
-      className="fixed z-40 flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] flex-col rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)]/95 text-[var(--ink-text)] shadow-2xl backdrop-blur-md"
+      className="fixed z-40 flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] flex-col rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] shadow-2xl"
     >
       <div
         className={`flex items-center gap-1 p-1.5 ${

@@ -143,6 +143,23 @@ export type PenToolKind =
 export type PenIconStyle = 'gallery' | 'outline' | 'dots';
 export type PressureFeel = 'soft' | 'medium' | 'firm';
 export type CustomPenTexture = 'none' | 'grain' | 'soft';
+export type InkCursorStyle = 'pen-tip' | 'crosshair' | 'system';
+export type InkPredictionLevel = 'off' | 'light' | 'strong';
+export type InkSmoothingLevel = 'off' | 'light' | 'medium' | 'strong';
+export type InkDrawTiming = 'raf' | 'raw';
+export type WritingFeelPreset = 'natural' | 'smooth' | 'fastest' | 'custom';
+
+export interface WritingFeelConfig {
+  preset: WritingFeelPreset;
+  cursorStyle: InkCursorStyle;
+  applyCursorToMouse: boolean;
+  prediction: InkPredictionLevel;
+  smoothing: InkSmoothingLevel;
+  desynchronized: boolean;
+  delegatedInkTrail: boolean;
+  drawTiming: InkDrawTiming;
+  performanceMode: boolean;
+}
 
 export interface CustomPenSettings {
   minWidthFactor: number; // 0.1 .. 1.0
@@ -576,6 +593,7 @@ export interface AppSettings {
   penIconStyle?: PenIconStyle;
   pressureFeel?: PressureFeel;
   performanceMode?: boolean;
+  writingFeel?: WritingFeelConfig;
   calligraphyNibAngleDeg?: number;
   customPen?: CustomPenSettings;
   penSlots?: PenSlot[];
