@@ -199,8 +199,27 @@
       - `Glow`: soft lighter fading glow (300 ms, visual-only, never saved, automatically disabled in Performance mode).
     - Automatically turns the trail off for textured (`pencil`, textured `custom`) or translucent (`highlighter`, `opacity < 0.99`) pens.
 
+- **Add-On E — Black Board, Find the Cause and Make It Impossible**:
+  - **Step 1 Audit**:
+    - Found all remaining `alpha: false` 2D contexts across `src/`: `paperCanvas` (`src/modules/canvas/PageCanvas.tsx:898` and `:1038`) and `TrailTryPad.tsx:123`.
+    - Compared Split View vs Single Board (`src/modules/split/SplitScreenView.tsx`): flex container (`line 487`) and both panes (`lines 514`, `660`) lacked `isolate` stacking contexts so hidden `-z-10` panes could escape; divider drag resized canvases continuously without calling `renderAll()` on drag end; Split View shares GPU compositor layers with active `pdfjs-dist` canvases in `PdfPageSlot.tsx`.
+    - Confirmed Spotlight coordinate bug (`PageCanvas.tsx:1996`): `ctx.rect(vr.left, vr.top, vr.width, vr.height)` used CSS pixels while the transform was scaled by `dpr * zoom`.
+    - Audited full-surface overlays: `ScreenRecorderBar` (`InkdeskWorkspace.tsx:9883`) stayed mounted while closed; `loading` cover guaranteed termination via `finally { setLoading(false); }`; `fileDragOver` cleared only on `dragleave`/`drop`.
+  - **Step 2 Safeguards (`src/modules/canvas/PaperBackground.tsx`, `src/modules/canvas/PageCanvas.tsx`, `src/modules/split/SplitScreenView.tsx`, `src/modules/ink/TrailTryPad.tsx`, `src/constants/app.ts`, `src/modules/shell/InkdeskWorkspace.tsx`)**:
+    - Replaced the paper `<canvas>` entirely with pure CSS/SVG `<PaperBackground />` beneath the transparent ink canvases so a failing or lost canvas context can never turn the page background black. Exports still draw paper separately (`pageCompositor.ts`).
+    - Verified zero `alpha: false` occurrences remain anywhere in `src/`. All remaining drawing canvases (`highlighter`, `static`, `live`, `TrailTryPad`) explicitly use `{ alpha: true }` and transparent CSS backgrounds.
+    - Turned both `desynchronized` and `delegatedInkTrail` (`OS sync`) **OFF by default** across `DEFAULT_WRITING_FEEL` and all presets (`natural`, `smooth`, `fastest`), and labelled both **experimental** in Settings and `INK_TRAIL_MODE_OPTIONS`.
+    - Upgraded `runLayerSelfCheck` to sample via a tiny 1×1 transparent scratch canvas copy (never direct readback from a potentially `desynchronized` canvas). On unexpected opaque pixels in any empty transparent layer, clears the layer, turns off `desynchronized` and `delegatedInkTrail` (switching `trailMode` off `os-sync`), remounts all 3 canvases via `canvasRemountKey`, repaints, persists the safe settings, and displays **"Switched to safe drawing mode"**.
+    - Fixed Spotlight cutout coordinates to page units (`vr.left / zoom`, `vr.top / zoom`, `vr.width / zoom`, `vr.height / zoom`).
+    - Cleared `fileDragOver` on `dragend`, `drop`, and window `blur`; conditionally mounted `ScreenRecorderBar` only while open.
+    - Isolated Split View stacking contexts (`isolate` on container and `relative isolate` on both panes) and triggered board repaint (`onDividerDragEnd`) when divider drag or keyboard resize finishes.
+  - **Diagnostic Tools (`src/modules/canvas/blackSpotFinder.ts`, `src/modules/canvas/BlackSpotFinderPanel.tsx`, `src/modules/settings/SettingsModal.tsx`, `src/modules/shell/InkdeskWorkspace.tsx`)**:
+    - Added `Settings > Developer > Black spot finder`: arms the next click/pen touch on the page (without drawing) to record every element from `document.elementsFromPoint` (tag, class, size, computed background, opacity, blend mode, z-index, and for each `<canvas>`, alpha setting and 1×1 scratch-copy pixel RGBA), with **Copy report** and **Clear**.
+    - Added **"Why is this black?"** to the page right-click menu next to **"Repair canvas"** to inspect that exact point and open the Black spot finder tab immediately.
+    - Added a non-blocking top banner with **Cancel** while Black spot finder is armed.
+
 ## Unfinished
-- None (Days 1–11 and Add-Ons A, B, C, and D Parts 1–3 completed).
+- None (Days 1–11 and Add-Ons A, B, C, D Parts 1–3, and E completed).
 
 ## Known bugs
-- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Installed-PWA update flow, physical graphics-tablet pen tip alignment, split-view rendering on Chromium/Windows, Layer Inspector live toggles, `OS sync` delegated ink trail support, `Natural` vs `Glow` visual feel on target hardware, and dark-paper contrast check must be verified on your device (no headless browser or tablet hardware in the build environment).
+- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Live Chromium/Windows GPU split-view rendering, Black spot finder on a real black rectangle (if it recurs), safe-mode auto-recovery, physical graphics-tablet pen tip alignment, installed-PWA update flow, `OS sync` delegated ink trail support, `Natural` vs `Glow` visual feel, and dark-paper contrast check must be verified on your device (no headless browser or GPU hardware in this build environment).

@@ -112,8 +112,8 @@ export const INK_TRAIL_MODE_OPTIONS = [
   },
   {
     id: 'os-sync',
-    label: 'OS sync',
-    description: 'Delegated browser ink trail only, for opaque uniform-width pens matched to pressure.',
+    label: 'OS sync (experimental)',
+    description: 'Experimental, off by default. Delegated browser ink trail for opaque uniform-width pens matched to pressure.',
   },
   {
     id: 'glow',
@@ -131,7 +131,7 @@ export const DEFAULT_WRITING_FEEL = {
   prediction: 'light' as const,
   smoothing: 'light' as const,
   desynchronized: false,
-  delegatedInkTrail: true,
+  delegatedInkTrail: false,
   drawTiming: 'raf' as const,
   performanceMode: false,
 };
@@ -139,7 +139,7 @@ export const DEFAULT_WRITING_FEEL = {
 export const WRITING_FEEL_PRESETS = {
   natural: {
     label: 'Natural',
-    description: 'Dot-in-ring marker, Natural trail (max 20 ms), light smoothing',
+    description: 'Dot-in-ring marker, Natural trail (max 20 ms), safe compositing',
     config: { ...DEFAULT_WRITING_FEEL },
   },
   smooth: {
@@ -151,12 +151,13 @@ export const WRITING_FEEL_PRESETS = {
       trailMode: 'natural' as const,
       prediction: 'light' as const,
       smoothing: 'medium' as const,
-      delegatedInkTrail: true,
+      desynchronized: false,
+      delegatedInkTrail: false,
     },
   },
   fastest: {
     label: 'Fastest',
-    description: 'Zero smoothing, OS sync trail fallback off when unsupported, Performance mode on',
+    description: 'Zero smoothing, Natural trail, Performance mode on',
     config: {
       ...DEFAULT_WRITING_FEEL,
       preset: 'fastest' as const,
@@ -164,7 +165,7 @@ export const WRITING_FEEL_PRESETS = {
       prediction: 'light' as const,
       smoothing: 'off' as const,
       desynchronized: false,
-      delegatedInkTrail: true,
+      delegatedInkTrail: false,
       drawTiming: 'raw' as const,
       performanceMode: true,
     },

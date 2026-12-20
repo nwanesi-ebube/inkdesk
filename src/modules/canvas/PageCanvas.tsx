@@ -45,23 +45,26 @@ import {
   buildStrokeElement,
   clampCanvasSize,
   drawBufferIncrementalSegment,
-  drawPaperBackground,
   getPageDimensions,
   isDarkColour,
   isIncrementalSegmentTool,
   normalizePaperColour,
-  parseColourToRgb,
   renderPageElementsVisible,
   renderSingleStroke,
   warmInkResources,
   type VisiblePageBounds,
 } from '../ink/inkRenderer';
 import {
+  isBlackSpotFinderArmed,
+  runBlackSpotInspection,
+} from './blackSpotFinder';
+import {
   isLayerHiddenByInspector,
   recordCanvasSelfCheckEvent,
   setLayerAlphaSetting,
   subscribeLayerInspector,
 } from './layerInspector';
+import { PaperBackground } from './PaperBackground';
 import { OneEuroFilter2D, applyPressureFeelCurve } from '../ink/oneEuroFilter';
 import { StrokePointBuffer } from '../ink/strokeBuffer';
 import {
@@ -208,6 +211,8 @@ interface PageCanvasProps {
   layoutKey?: string;
   theme?: string;
   repairSignal?: number;
+  canvasRemountKey?: number;
+  onSafeDrawingMode?: (reason: string) => void;
 }
 
 interface VisibleRect {
@@ -345,13 +350,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   layoutKey = 'default',
   theme = 'light',
   repairSignal = 0,
+  canvasRemountKey = 0,
+  onSafeDrawingMode,
 }) => {
   const { openMenu, registerArea } = useContextMenu();
   const [fileDragOver, setFileDragOver] = useState(false);
   const [inspectorVersion, setInspectorVersion] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageWrapperRef = useRef<HTMLDivElement | null>(null);
-  const paperCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const highlighterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -880,89 +886,77 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   }, [displayHeight, displayWidth, refreshCachedRects]);
 
+  const safeModeTriggeredRef = useRef(false);
+
   const runLayerSelfCheck = useCallback(() => {
     // Never sample pixels while the user is actively writing.
     if (gestureModeRef.current === 'draw' || gestureModeRef.current === 'erase') return;
-    const paperCanvas = paperCanvasRef.current;
     const highlighterCanvas = highlighterCanvasRef.current;
     const staticCanvas = staticCanvasRef.current;
     const liveCanvas = liveCanvasRef.current;
-    if (!paperCanvas || !highlighterCanvas || !staticCanvas || !liveCanvas) return;
-    if (paperCanvas.width < 4 || paperCanvas.height < 4) return;
+    if (!highlighterCanvas || !staticCanvas || !liveCanvas) return;
+    if (staticCanvas.width < 4 || staticCanvas.height < 4) return;
 
-    const sampleX = Math.floor(paperCanvas.width / 2);
-    const sampleY = Math.floor(paperCanvas.height / 2);
+    const sampleX = Math.floor(staticCanvas.width / 2);
+    const sampleY = Math.floor(staticCanvas.height / 2);
 
-    // 1. Check paper layer matches expected validated paper colour when blank/ruled center
-    try {
-      const pCtx = paperCanvas.getContext('2d', { alpha: false });
-      if (pCtx && page.paper?.pattern === 'blank') {
-        const [er, eg, eb] = parseColourToRgb(validatedPaperColour);
-        const px = pCtx.getImageData(sampleX, sampleY, 1, 1).data;
-        const diff =
-          Math.abs(px[0] - er) +
-          Math.abs(px[1] - eg) +
-          Math.abs(px[2] - eb);
-        if (diff > 24) {
-          recordCanvasSelfCheckEvent(
-            'paper',
-            `pixel rgb(${px[0]},${px[1]},${px[2]}) did not match ${validatedPaperColour}`,
-            'repainted paper layer',
-          );
-          const vr = visRectRef.current;
-          const { dpr } = clampCanvasSize(vr.width, vr.height, window.devicePixelRatio || 1);
-          pCtx.save();
-          pCtx.setTransform(1, 0, 0, 1, 0, 0);
-          pCtx.fillStyle = validatedPaperColour;
-          pCtx.fillRect(0, 0, paperCanvas.width, paperCanvas.height);
-          pCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
-          drawPaperBackground(pCtx, { ...page, paper: { ...page.paper, colour: validatedPaperColour } }, dims.width, dims.height, {
-            minX: vr.left / zoom,
-            minY: vr.top / zoom,
-            maxX: (vr.left + vr.width) / zoom,
-            maxY: (vr.top + vr.height) / zoom,
-          });
-          pCtx.restore();
-        }
-      }
-    } catch {
-      // Ignore readback errors in restricted contexts.
-    }
-
-    // 2. Check transparent layers remain transparent on an empty page
+    // Check transparent layers via a tiny 1x1 transparent scratch canvas copy
+    // (never direct readback from a potentially desynchronized canvas).
     const isEmptyPage = workingElementsRef.current.length === 0;
+    const readCenterPixelViaScratch = (canvas: HTMLCanvasElement): Uint8ClampedArray | null => {
+      try {
+        const scratch = document.createElement('canvas');
+        scratch.width = 1;
+        scratch.height = 1;
+        const sctx = scratch.getContext('2d', { alpha: true });
+        if (!sctx) return null;
+        sctx.clearRect(0, 0, 1, 1);
+        sctx.drawImage(canvas, sampleX, sampleY, 1, 1, 0, 0, 1, 1);
+        return sctx.getImageData(0, 0, 1, 1).data;
+      } catch {
+        return null;
+      }
+    };
+
     const checkTransparent = (canvas: HTMLCanvasElement, name: 'highlighter' | 'static' | 'live') => {
       if (name !== 'live' && !isEmptyPage) return;
       if (name === 'live' && hoverPointRef.current !== null) return;
-      try {
-        const ctx = canvas.getContext('2d', { alpha: true });
-        if (!ctx) return;
-        const px = ctx.getImageData(sampleX, sampleY, 1, 1).data;
-        if (px[3] > 8) {
-          recordCanvasSelfCheckEvent(
-            name,
-            `transparent layer had opaque pixel rgba(${px[0]},${px[1]},${px[2]},${px[3]})`,
-            name === 'live' ? 'cleared live layer & disabled delegated ink trail' : 'cleared layer',
-          );
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.restore();
-          if (name === 'live' && delegatedInkPresenterRef.current) {
-            delegatedInkDisabledBySelfCheckRef.current = true;
-            delegatedInkPresenterRef.current = null;
-            inkDiagnostics.setDelegatedInkTrailStatus(false, 'disabled after self-check');
+      const px = readCenterPixelViaScratch(canvas);
+      if (!px) return;
+      if (px[3] > 8) {
+        const reason = `${name} layer had unexpected opaque pixel rgba(${px[0]},${px[1]},${px[2]},${px[3]})`;
+        recordCanvasSelfCheckEvent(
+          name,
+          reason,
+          'cleared layer and switched to safe drawing mode',
+        );
+        try {
+          const ctx = canvas.getContext('2d', { alpha: true });
+          if (ctx) {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.restore();
           }
+        } catch {
+          // Ignore clear errors during recovery.
         }
-      } catch {
-        // Ignore readback errors.
+        if (delegatedInkPresenterRef.current) {
+          delegatedInkDisabledBySelfCheckRef.current = true;
+          delegatedInkPresenterRef.current = null;
+          inkDiagnostics.setDelegatedInkTrailStatus(false, 'disabled after self-check');
+        }
+        if (!safeModeTriggeredRef.current) {
+          safeModeTriggeredRef.current = true;
+          onSafeDrawingMode?.(reason);
+        }
       }
     };
 
     checkTransparent(highlighterCanvas, 'highlighter');
     checkTransparent(staticCanvas, 'static');
     checkTransparent(liveCanvas, 'live');
-  }, [dims.height, dims.width, page, validatedPaperColour, zoom]);
+  }, [onSafeDrawingMode]);
 
   const selfCheckTimerRef = useRef<number | null>(null);
   const scheduleLayerSelfCheck = useCallback(() => {
@@ -983,16 +977,34 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   }, []);
 
-  // Unified renderAll() routine painting paper, highlighter, static ink, and resetting live overlay.
-  // Never leaves a canvas cleared after creation, resize, layout change, theme change, or context recovery.
+  // Reset safe-mode guard whenever canvasRemountKey or page changes
+  useEffect(() => {
+    safeModeTriggeredRef.current = false;
+  }, [canvasRemountKey, page.id]);
+
+  // Ensure fileDragOver overlay is always cleared if drag is cancelled or window blurs
+  useEffect(() => {
+    if (!fileDragOver) return;
+    const clear = () => setFileDragOver(false);
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+      window.removeEventListener('blur', clear);
+    };
+  }, [fileDragOver]);
+
+  // Unified renderAll() routine painting transparent highlighter, static ink, and resetting live overlay.
+  // Paper is pure CSS/SVG (<PaperBackground />) and never a canvas.
   const redrawStaticImmediate = useCallback(() => {
     staticRafRef.current = null;
     const scroller = scrollRef.current;
-    const paperCanvas = paperCanvasRef.current;
     const highlighterCanvas = highlighterCanvasRef.current;
     const staticCanvas = staticCanvasRef.current;
     const liveCanvas = liveCanvasRef.current;
-    if (!paperCanvas || !highlighterCanvas || !staticCanvas || !liveCanvas) return;
+    if (!highlighterCanvas || !staticCanvas || !liveCanvas) return;
 
     // Zero-size container guard: defer sizing/painting until visible
     if (scroller && (scroller.clientWidth < 16 || scroller.clientHeight < 16)) {
@@ -1016,7 +1028,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
     };
 
-    syncBox(paperCanvas);
     syncBox(highlighterCanvas);
     syncBox(staticCanvas);
     syncBox(liveCanvas);
@@ -1034,20 +1045,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         ? page
         : { ...page, paper: { ...page.paper, colour: validatedPaperColour } };
 
-    // 1. Paper layer (explicitly opaque, immediately filled with validated paper colour)
-    const pCtx = paperCanvas.getContext('2d', { alpha: false });
-    setLayerAlphaSetting('paper', false);
-    if (pCtx) {
-      pCtx.save();
-      pCtx.setTransform(1, 0, 0, 1, 0, 0);
-      pCtx.fillStyle = validatedPaperColour;
-      pCtx.fillRect(0, 0, pixelW, pixelH);
-      pCtx.setTransform(dprZoom, 0, 0, dprZoom, -vr.left * dpr, -vr.top * dpr);
-      drawPaperBackground(pCtx, safePage, dims.width, dims.height, visiblePageBounds);
-      pCtx.restore();
-    }
-
-    // 2. Highlighter layer (explicitly transparent)
+    // 1. Highlighter layer (explicitly transparent)
     const hCtx = highlighterCanvas.getContext('2d', { alpha: true });
     setLayerAlphaSetting('highlighter', true);
     if (hCtx) {
@@ -1072,7 +1070,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       );
     }
 
-    // 3. Foreground ink & shapes layer (explicitly transparent)
+    // 2. Foreground ink & shapes layer (explicitly transparent)
     const sCtx = staticCanvas.getContext('2d', { alpha: true });
     setLayerAlphaSetting('static', true);
     if (sCtx) {
@@ -1097,7 +1095,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       );
     }
 
-    // 4. Live overlay layer (explicitly transparent; clear immediately after resize)
+    // 3. Live overlay layer (explicitly transparent; clear immediately after resize)
     const lCtx = getLiveCtx();
     if (lCtx && gestureModeRef.current === 'none') {
       lCtx.save();
@@ -1115,8 +1113,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     scheduleLayerSelfCheck();
   }, [
     computeVisibleRect,
-    dims.height,
-    dims.width,
     effectivePerfMode,
     getLiveCtx,
     page,
@@ -1164,7 +1160,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
     }
     redrawStaticImmediate();
-  }, [redrawStaticImmediate, elements, page.id, zoom, effectivePerfMode, layoutKey, theme, repairSignal]);
+  }, [redrawStaticImmediate, elements, page.id, zoom, effectivePerfMode, layoutKey, theme, repairSignal, canvasRemountKey]);
 
   // Recover cleanly from browser tab visibility changes & canvas context loss/restore
   useEffect(() => {
@@ -1176,7 +1172,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const canvases = [
-      paperCanvasRef.current,
       highlighterCanvasRef.current,
       staticCanvasRef.current,
       liveCanvasRef.current,
@@ -1202,7 +1197,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         c.removeEventListener('contextrestored', handleRestored);
       }
     };
-  }, [redrawStaticImmediate, writingFeel.desynchronized]);
+  }, [redrawStaticImmediate, writingFeel.desynchronized, canvasRemountKey]);
 
   const wasCollapsedRef = useRef(false);
   const autoFittedPagesRef = useRef<Set<string>>(new Set());
@@ -1993,7 +1988,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ctx.save();
       ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
       ctx.beginPath();
-      ctx.rect(vr.left, vr.top, vr.width, vr.height);
+      ctx.rect(vr.left / zoom, vr.top / zoom, vr.width / zoom, vr.height / zoom);
       ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2, true);
       ctx.fill('evenodd');
 
@@ -2591,6 +2586,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Black spot finder intercepts the next click/pen touch without drawing anything.
+    if (isBlackSpotFinderArmed()) {
+      e.preventDefault();
+      e.stopPropagation();
+      runBlackSpotInspection(e.clientX, e.clientY);
+      return;
+    }
+
     // Secondary mouse button or stylus barrel button must never draw, erase, select, or leave a dot.
     if (isSecondaryOrBarrelPointerDown(e)) return;
 
@@ -3974,11 +3977,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             touchAction: isObjectMode || activeTool === 'hand' ? 'pan-x pan-y' : 'none',
           }}
         >
-          {/* Layer 1: Paper & template pattern (opaque, immediately painted with validated colour) */}
-          <canvas
-            ref={paperCanvasRef}
-            data-ink-layer="paper"
-            className="pointer-events-none absolute z-0 block"
+          {/* Layer 1: Paper & template pattern (pure CSS/SVG — never a canvas) */}
+          <PaperBackground
+            page={page}
+            width={dims.width}
+            height={dims.height}
+            zoom={zoom}
           />
 
           {/* Layer 2: Inserted Objects (Printouts, Images, Media, Attachments, Text, Equations, Bookmarks, Page breaks) */}
@@ -4264,29 +4268,32 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
           {/* Layer 3a: Highlighter layer (sits above text & objects; alpha blended inside canvas — no CSS mix-blend-mode) */}
           <canvas
+            key={`hl-${canvasRemountKey}`}
             ref={highlighterCanvasRef}
             data-ink-layer="highlighter"
-            className="pointer-events-none absolute z-20 block"
+            className="pointer-events-none absolute z-20 block bg-transparent"
           />
 
           {/* Layer 3b: Static ink strokes & shapes */}
           <canvas
+            key={`st-${canvasRemountKey}`}
             ref={staticCanvasRef}
             data-ink-layer="static"
-            className="pointer-events-none absolute z-[25] block"
+            className="pointer-events-none absolute z-[25] block bg-transparent"
           />
 
           {/* Layer 3c: Live ink stroke / pen tip marker / shape preview / selection marquee / laser */}
           <canvas
-            key={`live-${writingFeel.desynchronized ? 'desync' : 'std'}`}
+            key={`live-${canvasRemountKey}-${writingFeel.desynchronized ? 'desync' : 'std'}`}
             ref={liveCanvasRef}
             data-ink-layer="live"
             style={{
               touchAction: 'none',
               pointerEvents: isObjectMode ? 'none' : 'auto',
               cursor: cursorStyle,
+              backgroundColor: 'transparent',
             }}
-            className="absolute z-30 block"
+            className="absolute z-30 block bg-transparent"
             aria-label={`Drawing surface for ${page.title}`}
           />
 

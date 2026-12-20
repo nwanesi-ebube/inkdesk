@@ -120,7 +120,7 @@ export const TrailTryPad: React.FC<TrailTryPadProps> = ({
       canvas.width = pw;
       canvas.height = ph;
     }
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     ctx.save();

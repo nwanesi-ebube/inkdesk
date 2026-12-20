@@ -54,6 +54,7 @@ import {
   RotateCw,
   Ruler as RulerIcon,
   Scissors,
+  Search,
   Settings as SettingsIcon,
   Shapes as ShapesIcon,
   Shrink,
@@ -149,6 +150,12 @@ import type {
   ThemePreset,
 } from '../../types/inkdesk';
 import {
+  isBlackSpotFinderArmed,
+  runBlackSpotInspection,
+  setBlackSpotFinderArmed,
+  subscribeBlackSpotFinder,
+} from '../canvas/blackSpotFinder';
+import {
   PageCanvas,
   type PageCanvasContextRequest,
   type PageCanvasFitMetrics,
@@ -203,7 +210,7 @@ import {
 } from '../shapes/selectionEngine';
 import { buildShapeElement } from '../shapes/shapeEngine';
 import { Sidebar } from '../notebooks/Sidebar';
-import { SettingsModal, type SettingsTab } from '../settings/SettingsModal';
+import { SettingsModal, type DeveloperSubTab, type SettingsTab } from '../settings/SettingsModal';
 import {
   isTypingTarget,
   matchesShortcutEvent,
@@ -325,6 +332,9 @@ export const InkdeskWorkspace: React.FC = () => {
   const [penTuneOpen, setPenTuneOpen] = useState(false);
   const [markerFlyoutOpen, setMarkerFlyoutOpen] = useState(false);
   const [repairSignal, setRepairSignal] = useState(0);
+  const [canvasRemountKey, setCanvasRemountKey] = useState(0);
+  const [safeModeNotice, setSafeModeNotice] = useState<string | null>(null);
+  const [blackSpotArmed, setBlackSpotArmed] = useState(() => isBlackSpotFinderArmed());
   const [inputSettingsOpen, setInputSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -467,6 +477,14 @@ export const InkdeskWorkspace: React.FC = () => {
     open: boolean;
     tab: SettingsTab;
   }>({ open: false, tab: 'appearance' });
+  const [settingsDevSubTab, setSettingsDevSubTab] = useState<DeveloperSubTab>('ink-test');
+
+  useEffect(() => {
+    setBlackSpotArmed(isBlackSpotFinderArmed());
+    return subscribeBlackSpotFinder(() => {
+      setBlackSpotArmed(isBlackSpotFinderArmed());
+    });
+  }, []);
 
   // Autosave machinery
   const pendingRef = useRef<PendingChanges>(createEmptyPending());
@@ -913,6 +931,32 @@ export const InkdeskWorkspace: React.FC = () => {
         }
         return next;
       });
+    },
+    [scheduleSave],
+  );
+
+  const handleSafeDrawingMode = useCallback(
+    (reason: string) => {
+      setSettings((prev) => {
+        const currentFeel = prev.writingFeel ?? DEFAULT_WRITING_FEEL;
+        const nextFeel = {
+          ...DEFAULT_WRITING_FEEL,
+          ...currentFeel,
+          desynchronized: false,
+          delegatedInkTrail: false,
+          trailMode: currentFeel.trailMode === 'os-sync' ? ('natural' as const) : currentFeel.trailMode,
+          preset: 'custom' as const,
+        };
+        const next: AppSettings = { ...prev, writingFeel: nextFeel };
+        if (!isReadOnlyRef.current) {
+          pendingRef.current.settings = next;
+          scheduleSave();
+        }
+        return next;
+      });
+      setCanvasRemountKey((k) => k + 1);
+      setRepairSignal((s) => s + 1);
+      setSafeModeNotice(reason);
     },
     [scheduleSave],
   );
@@ -5170,6 +5214,17 @@ export const InkdeskWorkspace: React.FC = () => {
             },
             {
               type: 'action',
+              id: 'canvas-why-black',
+              label: 'Why is this black?',
+              icon: <Search className="h-4 w-4" />,
+              onSelect: () => {
+                runBlackSpotInspection(clientX, clientY);
+                setSettingsDevSubTab('black-spot');
+                setSettingsModalState({ open: true, tab: 'developer' });
+              },
+            },
+            {
+              type: 'action',
               id: 'canvas-clear-page',
               label: 'Clear page…',
               icon: <Trash2 className="h-4 w-4" />,
@@ -9092,6 +9147,42 @@ export const InkdeskWorkspace: React.FC = () => {
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {blackSpotArmed && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-center gap-2 border-b border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-100"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Black spot finder active — click or touch anywhere on the page to inspect without drawing.
+              </span>
+              <button
+                type="button"
+                onClick={() => setBlackSpotFinderArmed(false)}
+                className="rounded border border-amber-700/30 bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-900 hover:bg-white"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          {safeModeNotice && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-center gap-2 border-b border-[var(--ink-accent)]/35 bg-[var(--ink-accent)]/10 px-3 py-1.5 text-xs text-[var(--ink-text)]"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ink-accent)]" />
+              <span>
+                <strong>Switched to safe drawing mode</strong> — experimental low-latency canvas hints were turned off and the drawing layers were rebuilt.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSafeModeNotice(null)}
+                className="rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-0.5 text-[11px] font-semibold hover:bg-[var(--ink-surface-muted)]"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <SplitScreenView
             layout={splitLayout}
             referenceTitle={
@@ -9102,6 +9193,7 @@ export const InkdeskWorkspace: React.FC = () => {
             boardTitle={activePage?.title}
             onLayoutChange={updateSplitLayout}
             onResetLayout={() => updateSplitLayout(createDefaultSplitLayout())}
+            onDividerDragEnd={() => setRepairSignal((s) => s + 1)}
             referenceNode={
               <ReferenceViewer
                 tabs={settings.referenceTabs ?? []}
@@ -9167,6 +9259,8 @@ export const InkdeskWorkspace: React.FC = () => {
                     layoutKey={`${splitLayout.viewMode}-${splitLayout.orientation}-${splitLayout.swapped}-${splitLayout.collapsedPane}`}
                     theme={settings.theme}
                     repairSignal={repairSignal}
+                    canvasRemountKey={canvasRemountKey}
+                    onSafeDrawingMode={handleSafeDrawingMode}
                     page={activePage}
                     elements={activePageElements}
                     activeTool={settings.activeTool ?? 'pen'}
@@ -9879,11 +9973,13 @@ export const InkdeskWorkspace: React.FC = () => {
         />
       )}
 
-      {/* Day 9: Screen & Microphone Recorder */}
-      <ScreenRecorderBar
-        open={screenRecorderOpen}
-        onClose={() => setScreenRecorderOpen(false)}
-      />
+      {/* Day 9: Screen & Microphone Recorder (mounted only while open) */}
+      {screenRecorderOpen && (
+        <ScreenRecorderBar
+          open
+          onClose={() => setScreenRecorderOpen(false)}
+        />
+      )}
 
       {/* Day 10 Modals: Export & Backup, Import, and Full Settings & Shortcuts */}
       <ExportModal
@@ -9915,13 +10011,17 @@ export const InkdeskWorkspace: React.FC = () => {
       <SettingsModal
         open={settingsModalState.open}
         initialTab={settingsModalState.tab}
+        initialDevSubTab={settingsDevSubTab}
         settings={settings}
         onUpdateSettings={updateSettings}
         onApplyWorkspaceDefaultsToActivePage={handleApplyWorkspaceDefaultsToActivePage}
         onOpenBackupExport={() =>
           setExportModalState({ open: true, scope: 'notebook', format: 'backup' })
         }
-        onClose={() => setSettingsModalState((s) => ({ ...s, open: false }))}
+        onClose={() => {
+          setSettingsDevSubTab('ink-test');
+          setSettingsModalState((s) => ({ ...s, open: false }));
+        }}
       />
 
       {/* Toast / Undo notification */}

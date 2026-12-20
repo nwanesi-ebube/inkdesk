@@ -50,6 +50,7 @@ import type {
   WritingFeelConfig,
   WritingFeelPreset,
 } from '../../types/inkdesk';
+import { BlackSpotFinderPanel } from '../canvas/BlackSpotFinderPanel';
 import { LayerInspectorPanel } from '../canvas/LayerInspectorPanel';
 import { InkDiagnosticsPad } from '../ink/InkDiagnosticsPad';
 import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
@@ -71,10 +72,12 @@ import {
 } from '../storage/repository';
 
 export type SettingsTab = 'appearance' | 'writing' | 'workspace' | 'shortcuts' | 'developer';
+export type DeveloperSubTab = 'ink-test' | 'layers' | 'black-spot';
 
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
+  initialDevSubTab?: DeveloperSubTab;
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onApplyWorkspaceDefaultsToActivePage: () => void;
@@ -94,6 +97,7 @@ const THEME_OPTIONS: Array<{ id: ThemePreset; label: string }> = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab = 'appearance',
+  initialDevSubTab = 'ink-test',
   settings,
   onUpdateSettings,
   onApplyWorkspaceDefaultsToActivePage,
@@ -101,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [devSubTab, setDevSubTab] = useState<'ink-test' | 'layers'>('ink-test');
+  const [devSubTab, setDevSubTab] = useState<DeveloperSubTab>(initialDevSubTab);
   const [capturingId, setCapturingId] = useState<ShortcutActionId | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [shortcutFilter, setShortcutFilter] = useState('');
@@ -109,9 +113,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
+    setDevSubTab(initialDevSubTab);
     setCapturingId(null);
     setShortcutError(null);
-  }, [open, initialTab]);
+  }, [open, initialTab, initialDevSubTab]);
 
   useEffect(() => {
     if (!open || !capturingId) return;
@@ -806,7 +811,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="mt-0.5 accent-[var(--ink-accent)]"
                         />
                         <span className="text-[11px]">
-                          <strong className="block text-[var(--ink-text)]">Low-latency canvas hint (desynchronized)</strong>
+                          <strong className="block text-[var(--ink-text)]">Low-latency canvas hint (desynchronized — experimental)</strong>
                           Experimental — off by default. Turn off if the canvas ever appears black.
                         </span>
                       </label>
@@ -1439,6 +1444,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Layers
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setDevSubTab('black-spot')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    devSubTab === 'black-spot'
+                      ? 'bg-[var(--ink-accent)] text-white'
+                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  Black spot finder
+                </button>
               </div>
               {devSubTab === 'ink-test' ? (
                 <InkDiagnosticsPad
@@ -1471,8 +1487,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     })
                   }
                 />
-              ) : (
+              ) : devSubTab === 'layers' ? (
                 <LayerInspectorPanel />
+              ) : (
+                <BlackSpotFinderPanel />
               )}
             </div>
           )}

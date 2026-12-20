@@ -43,6 +43,10 @@ export function setLayerAlphaSetting(layerId: string, alpha: boolean): void {
   canvasAlphaMap.set(layerId, alpha);
 }
 
+export function getRecordedLayerAlpha(layerId: string): boolean | undefined {
+  return canvasAlphaMap.get(layerId);
+}
+
 export function isLayerHiddenByInspector(layerId: string): boolean {
   return hiddenLayerIds.has(layerId);
 }

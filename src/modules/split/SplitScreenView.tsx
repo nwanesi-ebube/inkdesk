@@ -31,6 +31,7 @@ interface SplitScreenViewProps {
   boardNode: React.ReactNode;
   onLayoutChange: (patch: Partial<SplitLayoutConfig>) => void;
   onResetLayout: () => void;
+  onDividerDragEnd?: () => void;
 }
 
 export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
@@ -41,6 +42,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
   boardNode,
   onLayoutChange,
   onResetLayout,
+  onDividerDragEnd,
 }) => {
   const { openMenu, registerArea } = useContextMenu();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +253,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
     } catch {
       // ignore
     }
+    onDividerDragEnd?.();
   };
 
   const referenceStyle: React.CSSProperties = !showReferencePane
@@ -484,7 +487,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
       {/* Split / Single Container (Stable panel mounts preserve scroll, zoom & undo) */}
       <div
         ref={containerRef}
-        className={`relative flex min-h-0 flex-1 overflow-hidden ${
+        className={`relative isolate flex min-h-0 flex-1 overflow-hidden ${
           showDesktopSplit
             ? layout.orientation === 'horizontal'
               ? 'flex-row p-1.5 gap-0'
@@ -511,7 +514,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
           className={
             !showReferencePane
               ? 'pointer-events-none absolute inset-0 -z-10 flex min-h-0 min-w-0 flex-col overflow-hidden opacity-0'
-              : `flex min-h-0 min-w-0 flex-col overflow-hidden ${
+              : `relative isolate flex min-h-0 min-w-0 flex-col overflow-hidden ${
                   showDesktopSplit
                     ? layout.activePane === 'reference'
                       ? 'rounded-lg border-2 border-[var(--ink-accent)] shadow-sm'
@@ -606,12 +609,14 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
               ) {
                 e.preventDefault();
                 onLayoutChange({ dividerRatio: Math.max(0.2, clampedRatio - step) });
+                onDividerDragEnd?.();
               } else if (
                 (layout.orientation === 'horizontal' && e.key === 'ArrowRight') ||
                 (layout.orientation === 'vertical' && e.key === 'ArrowDown')
               ) {
                 e.preventDefault();
                 onLayoutChange({ dividerRatio: Math.min(0.8, clampedRatio + step) });
+                onDividerDragEnd?.();
               }
             }}
             style={{ order: 2, touchAction: 'none' }}
@@ -657,7 +662,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
           className={
             !showBoardPane
               ? 'pointer-events-none absolute inset-0 -z-10 flex min-h-0 min-w-0 flex-col overflow-hidden opacity-0'
-              : `flex min-h-0 min-w-0 flex-col overflow-hidden ${
+              : `relative isolate flex min-h-0 min-w-0 flex-col overflow-hidden ${
                   showDesktopSplit
                     ? layout.activePane === 'board'
                       ? 'rounded-lg border-2 border-[var(--ink-accent)] shadow-sm'
