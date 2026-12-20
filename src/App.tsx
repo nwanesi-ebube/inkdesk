@@ -1,5 +1,6 @@
 import React from 'react';
 import { ContextMenuProvider } from './modules/contextMenu';
+import { SwUpdateBanner } from './modules/pwa/SwUpdateBanner';
 import { InkdeskWorkspace } from './modules/shell/InkdeskWorkspace';
 
 interface ErrorBoundaryState {
@@ -49,6 +50,7 @@ export default function App() {
       <ContextMenuProvider defaultAreaId="writing-panel">
         <InkdeskWorkspace />
       </ContextMenuProvider>
+      <SwUpdateBanner />
     </AppErrorBoundary>
   );
 }

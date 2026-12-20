@@ -169,9 +169,38 @@
   - Writing Feel Settings (`src/types/inkdesk.ts`, `src/constants/app.ts`, `src/modules/settings/SettingsModal.tsx`):
     - Added `Settings > Writing > Feel` with presets (`Natural` default, `Smooth`, `Fastest`, auto `Custom` on edit) and instant-apply persisted controls for cursor style, mouse cursor option, prediction, smoothing, `desynchronized`, delegated ink trail, draw timing, and performance mode.
 
+- **Add-On D — Fix the Black Board, Pen Tip Markers and Trail Effect**:
+  - **Root-Cause Audit of All 9 Black-Board Causes**:
+    1. `alpha: false` / opaque live layer (**Confirmed primary cause**): `PageCanvas.tsx` requested `live.getContext('2d', { desynchronized: true })` with no explicit `alpha: true`. On Chromium/Windows/iframes, a `desynchronized: true` canvas layered over another canvas can composite as a solid black rectangle matching the paper bounds while the desk margin stays normal. Fix: `desynchronized` now defaults to `false`, `paperCanvas` explicitly uses `{ alpha: false }` (immediately filled with validated paper colour), and `highlighter`, `static`, and `live` explicitly use `{ alpha: true }`. Live canvas remounts cleanly via React `key` when `desynchronized` is toggled.
+    2. Resized canvas cleared without redraw (**Confirmed contributing cause**): `syncBox()` resized canvases without immediately painting `liveCanvas`, `ResizeObserver` deferred redraw to the next animation frame, and no redraw fired on split layout change/swap/collapse/expand, theme change, `visibilitychange`, or `contextrestored`. Fix: unified `renderAll()` routine (`redrawStaticImmediate`) paints paper, highlighter, static ink, and clears live layer immediately on mount, resize, `layoutKey`, `theme`, zoom, page switch, `repairSignal`, `visibilitychange`, and `contextrestored`.
+    3. Zero-size container (**Confirmed contributing cause**): `computeVisibleRect()` clamped hidden containers to `1×1 px`. Fix: defers resize/painting whenever `clientWidth < 16` or `clientHeight < 16`.
+    4. Canvas size limits (**Confirmed contributing cause**): `PageCanvas` capped side `<= 8192 px` without a `16M px` area cap, and `inkRenderer.ts` `getHighlighterScratch()` had no cap. Fix: added `clampCanvasSize()` enforcing side `<= 8192 px` and area `<= 15,900,000 px` on all canvases including the highlighter scratch buffer.
+    5. Paper colour variable & wrapper fallback (**Confirmed contributing cause**): `pageWrapperRef` lacked CSS `backgroundColor` fallback. Fix: always sets `backgroundColor: validatedPaperColour`.
+    6. Corrupt/old saved paper colours (**Confirmed contributing cause**): `repository.ts` did not validate `page.paper.colour`. Fix: `loadWorkspace()` resets missing, invalid, or `'transparent'` paper colours to `#FFFFFF` and persists repaired pages.
+    7. Leftover blend modes / backdrop filters (**Not found**): zero `bg-black`, `#000`, `backdrop-blur`, or `mixBlendMode` leftovers over the writing surface.
+    8. Context loss / visibility / delegated ink trail (**Confirmed contributing cause**): zero `contextlost`/`contextrestored` or `visibilitychange` handlers existed, and `navigator.ink.requestPresenter` ran on the `desynchronized` live canvas. Fix: added `contextlost` (`preventDefault`), `contextrestored` (`renderAll`), `visibilitychange` recovery, and automatic self-check disabling of delegated ink trail if the live layer ever turns opaque.
+    9. Service worker serving stale mixed files (**Confirmed risk in deployed/installed web app**): `vite-plugin-pwa` used `registerType: 'autoUpdate'` with no versioned `cacheId`. Fix: switched to `registerType: 'prompt'`, `cacheId: 'inkdesk-v2'`, `skipWaiting: false`, `clientsClaim: false`, `cleanupOutdatedCaches: true`, and added non-blocking `SwUpdateBanner` (*"Update available. Refresh"*).
+  - **Self-Check & Repair Canvas** (`src/modules/canvas/PageCanvas.tsx`, `src/modules/shell/InkdeskWorkspace.tsx`):
+    - Samples 1 pixel off-stroke after mount, resize, or layout change (never while writing); repairs mismatched paper or opaque transparent layers and records events.
+    - Added **"Repair canvas"** button in the **Page** tab and the writing panel **right-click context menu**.
+    - Added inline non-blocking warning chip (*"Switch ink to white"*) when a deliberate dark paper page is paired with dark ink.
+  - **Layer Inspector** (`src/modules/canvas/layerInspector.ts`, `src/modules/canvas/LayerInspectorPanel.tsx`, `src/modules/settings/SettingsModal.tsx`):
+    - Added `Settings > Developer > Layers` listing every layer over the writing area (type, device pixel size, z-order, alpha setting, background, blend mode, opacity, visibility), hide/show toggle per layer, **Show all**, **Refresh**, self-check event log, and **Copy report**.
+  - **Pen Tip Markers** (`src/modules/ink/PenTipMarkerPicker.tsx`, `src/modules/canvas/PageCanvas.tsx`, `src/modules/settings/SettingsModal.tsx`, `src/modules/shell/InkdeskWorkspace.tsx`, `src/constants/app.ts`, `src/types/inkdesk.ts`):
+    - Removed default `cursor: crosshair` fallbacks across the writing surface (crosshair only shows if explicitly selected).
+    - Added `Settings > Writing > Pen tip marker` and a compact **Tip** flyout in the **Draw** tab with live previews for all 9 styles: `Dot`, `Ring`, `Dot in ring` (default), `Pen nib`, `Pencil tip`, `Fountain nib`, `Crosshair`, `System cursor`, and `None (hidden)`.
+    - Also preserved earlier dev-preview fix (`dev-sw-recovery` middleware in `vite.config.ts`, dev SW cleanup in `src/main.tsx`, and `AppErrorBoundary` in `src/App.tsx`).
+
+  - **Trailing Effect (Part 3)** (`src/modules/ink/trailPolicy.ts`, `src/modules/ink/TrailTryPad.tsx`, `src/modules/canvas/PageCanvas.tsx`, `src/modules/settings/SettingsModal.tsx`, `src/modules/storage/repository.ts`, `src/constants/app.ts`, `src/types/inkdesk.ts`, `src/modules/ink/inkDiagnostics.ts`):
+    - Added persisted `Settings > Writing > Feel > Trail` with interactive **"try it" pad** (with pen switcher for Fineliner, Fountain, Pencil, and Highlighter) offering 4 modes:
+      - `Off`: strictly up to the newest real pen point (no prediction, no delegated ink trail).
+      - `Natural` (**default**): short predicted tail capped at `<= 20 ms`, merged directly inside the single `renderSingleStroke()` call (exact colour, width, opacity, style, and end shape — no separate line), with sharp-turn (`> 28°`), slowdown (`< 0.6×`), and distance guards.
+      - `OS sync`: delegated `navigator.ink` trail only, strictly for opaque uniform-width pens with diameter matched to current pressure.
+      - `Glow`: soft lighter fading glow (300 ms, visual-only, never saved, automatically disabled in Performance mode).
+    - Automatically turns the trail off for textured (`pencil`, textured `custom`) or translucent (`highlighter`, `opacity < 0.99`) pens.
+
 ## Unfinished
-- None (Days 1–11 and Add-Ons A, B, and C completed).
+- None (Days 1–11 and Add-Ons A, B, C, and D Parts 1–3 completed).
 
 ## Known bugs
-- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Physical graphics-tablet feel, `navigator.ink` OS trail activation, real `saveElementsRelaxed` main-thread/commit latency, `rAF` vs `Raw handler` comparison on target hardware, and 3,000-stroke live canvas testing must be checked on your device (no headless browser or tablet hardware in the build environment).
-
+- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Installed-PWA update flow, physical graphics-tablet pen tip alignment, split-view rendering on Chromium/Windows, Layer Inspector live toggles, `OS sync` delegated ink trail support, `Natural` vs `Glow` visual feel on target hardware, and dark-paper contrast check must be verified on your device (no headless browser or tablet hardware in the build environment).

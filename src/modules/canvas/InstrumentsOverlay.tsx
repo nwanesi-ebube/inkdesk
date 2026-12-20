@@ -261,7 +261,10 @@ export const InstrumentsOverlay: React.FC<InstrumentsOverlayProps> = ({
   const compArmRad = (compass.armAngleDeg * Math.PI) / 180;
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-30 overflow-visible select-none">
+    <div
+      data-ink-layer="instruments"
+      className="pointer-events-none absolute inset-0 z-30 overflow-visible select-none"
+    >
       {/* ══════════════════════ RULER ══════════════════════ */}
       {ruler.visible && (
         <div

@@ -24,6 +24,7 @@ import type {
   WorkspaceDefaultsConfig,
 } from '../../types/inkdesk';
 import { createDefaultShortcuts } from '../settings/shortcuts';
+import { isValidPaperColour, normalizePaperColour } from '../ink/inkRenderer';
 import {
   indexedDbStorageAdapter,
   type NotebookStorageAdapter,
@@ -346,8 +347,34 @@ export const storageRepository = {
       writingFeel: {
         ...DEFAULT_WRITING_FEEL,
         ...(storedSettings?.writingFeel ?? {}),
+        penTipMarker: storedSettings?.writingFeel?.penTipMarker ?? DEFAULT_WRITING_FEEL.penTipMarker,
+        trailMode:
+          storedSettings?.writingFeel?.trailMode ??
+          (storedSettings?.writingFeel?.prediction === 'off'
+            ? 'off'
+            : DEFAULT_WRITING_FEEL.trailMode),
       },
     };
+
+    // Repair any old or corrupt pages whose paper colour is missing, invalid, or transparent.
+    const repairedPages: Page[] = [];
+    pages = pages.map((page) => {
+      const currentColour = page.paper?.colour;
+      if (!isValidPaperColour(currentColour)) {
+        const repaired: Page = {
+          ...page,
+          paper: {
+            ...createDefaultPaper(),
+            ...(page.paper ?? {}),
+            colour: normalizePaperColour(currentColour),
+          },
+          updatedAt: Date.now(),
+        };
+        repairedPages.push(repaired);
+        return repaired;
+      }
+      return page;
+    });
 
     const activeNotebooks = notebooks.filter((n) => n.deletedAt === null);
     if (activeNotebooks.length === 0) {
@@ -365,14 +392,17 @@ export const storageRepository = {
       await activeAdapter.saveSnapshot({
         notebooks: [nb],
         sections: [sec],
-        pages: [p1],
+        pages: [...repairedPages, p1],
         settings,
       });
       notebooks = [...notebooks, nb];
       sections = [...sections, sec];
       pages = [...pages, p1];
     } else {
-      await activeAdapter.saveSnapshot({ settings });
+      await activeAdapter.saveSnapshot({
+        ...(repairedPages.length > 0 ? { pages: repairedPages } : {}),
+        settings,
+      });
     }
 
     return {

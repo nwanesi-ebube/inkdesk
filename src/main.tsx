@@ -4,7 +4,16 @@ import App from './App.tsx';
 import './index.css';
 
 if (import.meta.env.PROD) {
-  registerSW({immediate: true});
+  const updateSW = registerSW({
+    immediate: false,
+    onNeedRefresh() {
+      window.dispatchEvent(
+        new CustomEvent('inkdesk:sw-update-available', {
+          detail: { applyUpdate: () => void updateSW(true) },
+        }),
+      );
+    },
+  });
 } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   // Clean up any stale dev-mode service worker and precache entries that could serve old HTML in preview.
   navigator.serviceWorker

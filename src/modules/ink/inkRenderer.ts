@@ -66,20 +66,82 @@ export function getPageDimensions(
   return { width: preset.width, height: preset.height };
 }
 
+export const MAX_CANVAS_SIDE_PX = 8192;
+export const MAX_CANVAS_AREA_PX = 15_900_000;
+
+export function clampCanvasSize(
+  cssWidth: number,
+  cssHeight: number,
+  rawDpr: number,
+): { dpr: number; pixelW: number; pixelH: number } {
+  const safeW = Math.max(1, cssWidth);
+  const safeH = Math.max(1, cssHeight);
+  let dpr = Math.min(2, Math.max(0.5, rawDpr || 1));
+
+  if (safeW * dpr > MAX_CANVAS_SIDE_PX) {
+    dpr = Math.min(dpr, MAX_CANVAS_SIDE_PX / safeW);
+  }
+  if (safeH * dpr > MAX_CANVAS_SIDE_PX) {
+    dpr = Math.min(dpr, MAX_CANVAS_SIDE_PX / safeH);
+  }
+  const area = safeW * dpr * (safeH * dpr);
+  if (area > MAX_CANVAS_AREA_PX) {
+    dpr *= Math.sqrt(MAX_CANVAS_AREA_PX / area);
+  }
+  dpr = Math.max(0.25, dpr);
+
+  return {
+    dpr,
+    pixelW: Math.min(MAX_CANVAS_SIDE_PX, Math.max(1, Math.round(safeW * dpr))),
+    pixelH: Math.min(MAX_CANVAS_SIDE_PX, Math.max(1, Math.round(safeH * dpr))),
+  };
+}
+
+const HEX_COLOUR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const FUNC_COLOUR_RE = /^(rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+\)$/i;
+
+export function isValidPaperColour(raw: string | undefined | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transparent') return false;
+  return HEX_COLOUR_RE.test(trimmed) || FUNC_COLOUR_RE.test(trimmed);
+}
+
+export function normalizePaperColour(raw: string | undefined | null): string {
+  if (!isValidPaperColour(raw)) return '#FFFFFF';
+  return raw!.trim();
+}
+
+export function parseColourToRgb(raw: string): [number, number, number] {
+  const safe = normalizePaperColour(raw);
+  if (safe.startsWith('#')) {
+    const clean = safe.slice(1);
+    const full =
+      clean.length === 3
+        ? clean
+            .split('')
+            .map((c) => c + c)
+            .join('')
+        : clean;
+    return [
+      parseInt(full.slice(0, 2), 16) || 0,
+      parseInt(full.slice(2, 4), 16) || 0,
+      parseInt(full.slice(4, 6), 16) || 0,
+    ];
+  }
+  const m = safe.match(/rgb\w?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
+  if (m) {
+    return [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0];
+  }
+  return [255, 255, 255];
+}
+
 export function isDarkColour(hex: string): boolean {
   if (!hex || hex === 'transparent') return false;
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6 && clean.length !== 3) return false;
-  const full =
-    clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : clean;
-  const r = parseInt(full.slice(0, 2), 16) / 255;
-  const g = parseInt(full.slice(2, 4), 16) / 255;
-  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const [rRaw, gRaw, bRaw] = parseColourToRgb(hex);
+  const r = rRaw / 255;
+  const g = gRaw / 255;
+  const b = bRaw / 255;
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   return lum < 0.42;
 }
@@ -97,13 +159,11 @@ export function drawPaperBackground(
   const maxX = visibleBounds ? Math.min(width, visibleBounds.maxX) : width;
   const maxY = visibleBounds ? Math.min(height, visibleBounds.maxY) : height;
 
-  const paperColour = page.paper.colour || '#FFFFFF';
+  const paperColour = normalizePaperColour(page.paper?.colour);
   const darkPaper = isDarkColour(paperColour);
 
-  if (paperColour !== 'transparent') {
-    ctx.fillStyle = paperColour;
-    ctx.fillRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
-  }
+  ctx.fillStyle = paperColour;
+  ctx.fillRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
 
   const pattern = page.paper.pattern;
   const lineColour = page.paper.lineColour || (darkPaper ? '#334155' : '#CBD5E1');
@@ -868,12 +928,20 @@ let hlScratchCanvas: HTMLCanvasElement | null = null;
 
 function getHighlighterScratch(w: number, h: number): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
+  let safeW = Math.min(MAX_CANVAS_SIDE_PX, Math.max(1, Math.round(w)));
+  let safeH = Math.min(MAX_CANVAS_SIDE_PX, Math.max(1, Math.round(h)));
+  const area = safeW * safeH;
+  if (area > MAX_CANVAS_AREA_PX) {
+    const scale = Math.sqrt(MAX_CANVAS_AREA_PX / area);
+    safeW = Math.max(1, Math.floor(safeW * scale));
+    safeH = Math.max(1, Math.floor(safeH * scale));
+  }
   if (!hlScratchCanvas) {
     hlScratchCanvas = document.createElement('canvas');
   }
-  if (hlScratchCanvas.width !== w || hlScratchCanvas.height !== h) {
-    hlScratchCanvas.width = w;
-    hlScratchCanvas.height = h;
+  if (hlScratchCanvas.width !== safeW || hlScratchCanvas.height !== safeH) {
+    hlScratchCanvas.width = safeW;
+    hlScratchCanvas.height = safeH;
   }
   return hlScratchCanvas;
 }

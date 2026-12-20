@@ -49,6 +49,7 @@ import {
   Presentation,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Ruler as RulerIcon,
@@ -174,6 +175,7 @@ import { InsertRibbon } from '../insert/InsertRibbon';
 import { PdfInsertChoiceModal } from '../insert/PdfInsertChoiceModal';
 import { RecorderModal } from '../insert/RecorderModal';
 import { getPageDimensions, isDarkColour } from '../ink/inkRenderer';
+import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
 import {
   AddElementsCommand,
   ClearElementsCommand,
@@ -321,6 +323,8 @@ export const InkdeskWorkspace: React.FC = () => {
   const [fitContentSignal, setFitContentSignal] = useState(0);
   const [zoomInputDraft, setZoomInputDraft] = useState('100');
   const [penTuneOpen, setPenTuneOpen] = useState(false);
+  const [markerFlyoutOpen, setMarkerFlyoutOpen] = useState(false);
+  const [repairSignal, setRepairSignal] = useState(0);
   const [inputSettingsOpen, setInputSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -5159,6 +5163,13 @@ export const InkdeskWorkspace: React.FC = () => {
             { type: 'separator', id: 'canvas-sep-2' },
             {
               type: 'action',
+              id: 'canvas-repair',
+              label: 'Repair canvas',
+              icon: <RefreshCw className="h-4 w-4" />,
+              onSelect: () => setRepairSignal((s) => s + 1),
+            },
+            {
+              type: 'action',
               id: 'canvas-clear-page',
               label: 'Clear page…',
               icon: <Trash2 className="h-4 w-4" />,
@@ -7028,6 +7039,66 @@ export const InkdeskWorkspace: React.FC = () => {
                         }}
                       />
 
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setMarkerFlyoutOpen((v) => !v)}
+                          aria-expanded={markerFlyoutOpen}
+                          aria-haspopup="dialog"
+                          title="Choose pen tip marker style"
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                            markerFlyoutOpen
+                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
+                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
+                          }`}
+                        >
+                          <Pointer className="h-3.5 w-3.5" />
+                          <span>Tip</span>
+                        </button>
+                        {markerFlyoutOpen && (
+                          <div
+                            role="dialog"
+                            aria-label="Pen tip marker"
+                            className="absolute top-full left-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-2 shadow-xl"
+                          >
+                            <div className="mb-1.5 flex items-center justify-between px-1">
+                              <span className="text-[11px] font-semibold">Pen tip marker</span>
+                              <button
+                                type="button"
+                                onClick={() => setMarkerFlyoutOpen(false)}
+                                className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
+                                aria-label="Close pen tip marker picker"
+                              >
+                                ×
+                              </button>
+                            </div>
+                            <PenTipMarkerPicker
+                              compact
+                              value={settings.writingFeel?.penTipMarker ?? 'dot-in-ring'}
+                              penColour={settings.defaultPenColour}
+                              penWidth={settings.defaultPenWidth}
+                              onChange={(style) => {
+                                updateSettings({
+                                  writingFeel: {
+                                    ...DEFAULT_WRITING_FEEL,
+                                    ...(settings.writingFeel ?? {}),
+                                    penTipMarker: style,
+                                    cursorStyle:
+                                      style === 'crosshair'
+                                        ? 'crosshair'
+                                        : style === 'system'
+                                          ? 'system'
+                                          : 'pen-tip',
+                                    preset: 'custom',
+                                  },
+                                });
+                                setMarkerFlyoutOpen(false);
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
                       <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
                     </>
                   )}
@@ -8139,6 +8210,16 @@ export const InkdeskWorkspace: React.FC = () => {
                     </button>
                   ))}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setRepairSignal((s) => s + 1)}
+                  title="Redraw all canvas layers from saved data without losing any notes"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Repair canvas</span>
+                </button>
               </div>
 
               {/* Row 2: Zoom (including typed % & fit content), Interface toggles, Density, Full screen */}
@@ -9066,7 +9147,26 @@ export const InkdeskWorkspace: React.FC = () => {
             boardNode={
               activePage ? (
                 <>
+                  {isDarkColour(activePage.paper?.colour || '#FFFFFF') &&
+                    isDarkColour(settings.defaultPenColour) && (
+                      <div
+                        role="status"
+                        className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+                      >
+                        <span>Dark paper with dark ink may be hard to see.</span>
+                        <button
+                          type="button"
+                          onClick={() => updateSettings({ defaultPenColour: '#F8FAFC' })}
+                          className="rounded border border-amber-600/40 bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-900 hover:bg-white"
+                        >
+                          Switch ink to white
+                        </button>
+                      </div>
+                    )}
                   <PageCanvas
+                    layoutKey={`${splitLayout.viewMode}-${splitLayout.orientation}-${splitLayout.swapped}-${splitLayout.collapsedPane}`}
+                    theme={settings.theme}
+                    repairSignal={repairSignal}
                     page={activePage}
                     elements={activePageElements}
                     activeTool={settings.activeTool ?? 'pen'}

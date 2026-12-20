@@ -758,7 +758,7 @@ class InkDiagnosticsCollector {
 
     if (feel) {
       lines.push(
-        `Writing Feel: preset=${feel.preset}, cursor=${feel.cursorStyle} (mouse=${feel.applyCursorToMouse}), prediction=${feel.prediction}, smoothing=${feel.smoothing}, desynchronized=${feel.desynchronized}, delegatedInkTrail=${feel.delegatedInkTrail}, drawTiming=${feel.drawTiming}, performanceMode=${feel.performanceMode}`,
+        `Writing Feel: preset=${feel.preset}, trail=${feel.trailMode ?? 'natural'}, cursor=${feel.cursorStyle} (marker=${feel.penTipMarker ?? 'dot-in-ring'}, mouse=${feel.applyCursorToMouse}), prediction=${feel.prediction}, smoothing=${feel.smoothing}, desynchronized=${feel.desynchronized}, delegatedInkTrail=${feel.delegatedInkTrail}, drawTiming=${feel.drawTiming}, performanceMode=${feel.performanceMode}`,
       );
     }
 

@@ -47,7 +47,7 @@ export default defineConfig(() => {
         },
       },
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -88,6 +88,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'inkdesk-v2',
+          skipWaiting: false,
+          clientsClaim: false,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,wasm,dat,json,mp3,wav}'],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           navigateFallback: '/index.html',

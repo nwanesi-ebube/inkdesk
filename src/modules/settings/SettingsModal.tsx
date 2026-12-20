@@ -50,8 +50,12 @@ import type {
   WritingFeelConfig,
   WritingFeelPreset,
 } from '../../types/inkdesk';
+import { LayerInspectorPanel } from '../canvas/LayerInspectorPanel';
 import { InkDiagnosticsPad } from '../ink/InkDiagnosticsPad';
+import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
 import { PressureTestPad } from '../ink/PressureTestPad';
+import { TrailTryPad } from '../ink/TrailTryPad';
+import { resolveEffectiveTrailMode } from '../ink/trailPolicy';
 import {
   createDefaultShortcuts,
   eventToShortcutCombo,
@@ -97,6 +101,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [devSubTab, setDevSubTab] = useState<'ink-test' | 'layers'>('ink-test');
   const [capturingId, setCapturingId] = useState<ShortcutActionId | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [shortcutFilter, setShortcutFilter] = useState('');
@@ -708,21 +713,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       })}
                     </div>
 
+                    <div className="space-y-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-muted)]/35 p-3">
+                      <div>
+                        <div className="text-xs font-semibold">Pen tip marker</div>
+                        <p className="text-[11px] text-[var(--ink-text-muted)]">
+                          Choose what appears at the exact pen contact point over the writing surface. Crosshair is never shown unless selected here.
+                        </p>
+                      </div>
+                      <PenTipMarkerPicker
+                        value={feel.penTipMarker ?? 'dot-in-ring'}
+                        penColour={settings.defaultPenColour}
+                        penWidth={settings.defaultPenWidth}
+                        onChange={(style) =>
+                          applyFeelPatch({
+                            penTipMarker: style,
+                            cursorStyle:
+                              style === 'crosshair'
+                                ? 'crosshair'
+                                : style === 'system'
+                                  ? 'system'
+                                  : 'pen-tip',
+                          })
+                        }
+                      />
+                    </div>
+
+                    <TrailTryPad
+                      value={resolveEffectiveTrailMode(feel)}
+                      penColour={settings.defaultPenColour}
+                      penWidth={settings.defaultPenWidth}
+                      performanceMode={Boolean(feel.performanceMode || settings.performanceMode)}
+                      onChange={(mode) =>
+                        applyFeelPatch({
+                          trailMode: mode,
+                          prediction: mode === 'natural' ? 'light' : 'off',
+                          delegatedInkTrail: mode === 'os-sync',
+                        })
+                      }
+                    />
+
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="space-y-1">
-                        <span className="text-[11px] font-semibold">Cursor style</span>
-                        <select
-                          value={feel.cursorStyle}
-                          onChange={(e) =>
-                            applyFeelPatch({ cursorStyle: e.target.value as InkCursorStyle })
-                          }
-                          className="w-full rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1.5 text-xs"
-                        >
-                          <option value="pen-tip">Pen tip (same layer as ink)</option>
-                          <option value="crosshair">Crosshair</option>
-                          <option value="system">System cursor</option>
-                        </select>
-                      </label>
                       <label className="space-y-1">
                         <span className="text-[11px] font-semibold">Draw timing</span>
                         <select
@@ -734,20 +764,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           <option value="raf">Animation frame (rAF — smoother)</option>
                           <option value="raw">Raw input handler (immediate draw)</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-[11px] font-semibold">Prediction</span>
-                        <select
-                          value={feel.prediction}
-                          onChange={(e) =>
-                            applyFeelPatch({ prediction: e.target.value as InkPredictionLevel })
-                          }
-                          className="w-full rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2.5 py-1.5 text-xs"
-                        >
-                          <option value="off">Off</option>
-                          <option value="light">Light (default)</option>
-                          <option value="strong">Strong (max 30 ms)</option>
                         </select>
                       </label>
                       <label className="space-y-1">
@@ -790,25 +806,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="mt-0.5 accent-[var(--ink-accent)]"
                         />
                         <span className="text-[11px]">
-                          <strong className="block text-[var(--ink-text)]">Low-latency canvas hint</strong>
-                          Requests desynchronized live canvas where supported.
+                          <strong className="block text-[var(--ink-text)]">Low-latency canvas hint (desynchronized)</strong>
+                          Experimental — off by default. Turn off if the canvas ever appears black.
                         </span>
                       </label>
-                      <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--ink-border)] px-3 py-2">
-                        <input
-                          type="checkbox"
-                          checked={feel.delegatedInkTrail}
-                          onChange={(e) =>
-                            applyFeelPatch({ delegatedInkTrail: e.target.checked })
-                          }
-                          className="mt-0.5 accent-[var(--ink-accent)]"
-                        />
-                        <span className="text-[11px]">
-                          <strong className="block text-[var(--ink-text)]">Delegated OS ink trail</strong>
-                          Uses browser navigator.ink compositor trail for opaque pens.
-                        </span>
-                      </label>
-                      <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--ink-border)] px-3 py-2">
+                      <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--ink-border)] px-3 py-2 sm:col-span-2">
                         <input
                           type="checkbox"
                           checked={Boolean(feel.performanceMode || settings.performanceMode)}
@@ -819,7 +821,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         />
                         <span className="text-[11px]">
                           <strong className="block text-[var(--ink-text)]">Performance mode</strong>
-                          Lighter textures, no prediction tail, 2× DPR cap.
+                          Lighter textures, Glow trail disabled, 2× DPR cap.
                         </span>
                       </label>
                     </div>
@@ -1413,36 +1415,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {tab === 'developer' && (
-            <InkDiagnosticsPad
-              performanceMode={Boolean(settings.performanceMode)}
-              onTogglePerformanceMode={(enabled) =>
-                onUpdateSettings({
-                  performanceMode: enabled,
-                  writingFeel: {
+            <div className="space-y-4">
+              <div className="flex items-center gap-1.5 border-b border-[var(--ink-border)] pb-2">
+                <button
+                  type="button"
+                  onClick={() => setDevSubTab('ink-test')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    devSubTab === 'ink-test'
+                      ? 'bg-[var(--ink-accent)] text-white'
+                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  Ink test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDevSubTab('layers')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    devSubTab === 'layers'
+                      ? 'bg-[var(--ink-accent)] text-white'
+                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  Layers
+                </button>
+              </div>
+              {devSubTab === 'ink-test' ? (
+                <InkDiagnosticsPad
+                  performanceMode={Boolean(settings.performanceMode)}
+                  onTogglePerformanceMode={(enabled) =>
+                    onUpdateSettings({
+                      performanceMode: enabled,
+                      writingFeel: {
+                        ...DEFAULT_WRITING_FEEL,
+                        ...(settings.writingFeel ?? {}),
+                        performanceMode: enabled,
+                        preset: 'custom',
+                      },
+                    })
+                  }
+                  writingFeel={{
                     ...DEFAULT_WRITING_FEEL,
                     ...(settings.writingFeel ?? {}),
-                    performanceMode: enabled,
-                    preset: 'custom',
-                  },
-                })
-              }
-              writingFeel={{
-                ...DEFAULT_WRITING_FEEL,
-                ...(settings.writingFeel ?? {}),
-              }}
-              onUpdateWritingFeel={(patch) =>
-                onUpdateSettings({
-                  writingFeel: {
-                    ...DEFAULT_WRITING_FEEL,
-                    ...(settings.writingFeel ?? {}),
-                    ...patch,
-                  },
-                  ...(typeof patch.performanceMode === 'boolean'
-                    ? { performanceMode: patch.performanceMode }
-                    : {}),
-                })
-              }
-            />
+                  }}
+                  onUpdateWritingFeel={(patch) =>
+                    onUpdateSettings({
+                      writingFeel: {
+                        ...DEFAULT_WRITING_FEEL,
+                        ...(settings.writingFeel ?? {}),
+                        ...patch,
+                      },
+                      ...(typeof patch.performanceMode === 'boolean'
+                        ? { performanceMode: patch.performanceMode }
+                        : {}),
+                    })
+                  }
+                />
+              ) : (
+                <LayerInspectorPanel />
+              )}
+            </div>
           )}
         </div>
 

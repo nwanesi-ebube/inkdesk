@@ -43,18 +43,37 @@ import { inkDiagnostics } from '../ink/inkDiagnostics';
 import {
   appendStrokeToCanvas,
   buildStrokeElement,
+  clampCanvasSize,
   drawBufferIncrementalSegment,
   drawPaperBackground,
   getPageDimensions,
   isDarkColour,
   isIncrementalSegmentTool,
+  normalizePaperColour,
+  parseColourToRgb,
   renderPageElementsVisible,
   renderSingleStroke,
   warmInkResources,
   type VisiblePageBounds,
 } from '../ink/inkRenderer';
+import {
+  isLayerHiddenByInspector,
+  recordCanvasSelfCheckEvent,
+  setLayerAlphaSetting,
+  subscribeLayerInspector,
+} from './layerInspector';
 import { OneEuroFilter2D, applyPressureFeelCurve } from '../ink/oneEuroFilter';
 import { StrokePointBuffer } from '../ink/strokeBuffer';
+import {
+  GLOW_TRAIL_FADE_MS,
+  MAX_NATURAL_PREDICTION_MS,
+  MAX_PREDICTED_SCREEN_DIST_PX,
+  getCurrentPressureDiameterPx,
+  getLighterGlowColour,
+  getTrailEligibility,
+  resolveEffectiveTrailMode,
+  type GlowTrailPoint,
+} from '../ink/trailPolicy';
 import {
   type AlignmentGuideLine,
   type BoundingBox,
@@ -186,6 +205,9 @@ interface PageCanvasProps {
   onDropFiles: (files: FileList | File[], atPt?: Point2D) => void;
   onPenActivityChange?: (penDown: boolean) => void;
   onResolveContextMenu?: (request: PageCanvasContextRequest) => ContextMenuRequest | null;
+  layoutKey?: string;
+  theme?: string;
+  repairSignal?: number;
 }
 
 interface VisibleRect {
@@ -320,9 +342,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onDropFiles,
   onPenActivityChange,
   onResolveContextMenu,
+  layoutKey = 'default',
+  theme = 'light',
+  repairSignal = 0,
 }) => {
   const { openMenu, registerArea } = useContextMenu();
   const [fileDragOver, setFileDragOver] = useState(false);
+  const [inspectorVersion, setInspectorVersion] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageWrapperRef = useRef<HTMLDivElement | null>(null);
   const paperCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -336,11 +362,53 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const zoom = viewport.zoom || 1;
   const displayWidth = Math.round(dims.width * zoom);
   const displayHeight = Math.round(dims.height * zoom);
-  const darkPaper = useMemo(
-    () => isDarkColour(page.paper.colour || '#FFFFFF'),
-    [page.paper.colour],
+  const validatedPaperColour = useMemo(
+    () => normalizePaperColour(page.paper?.colour),
+    [page.paper?.colour],
   );
-  const isTransparentPaper = page.paper.colour === 'transparent';
+  const darkPaper = useMemo(
+    () => isDarkColour(validatedPaperColour),
+    [validatedPaperColour],
+  );
+  const effectiveMarkerStyle =
+    writingFeel.penTipMarker ??
+    (writingFeel.cursorStyle === 'crosshair'
+      ? 'crosshair'
+      : writingFeel.cursorStyle === 'system'
+        ? 'system'
+        : 'dot-in-ring');
+  const usesCanvasMarker =
+    effectiveMarkerStyle !== 'system' &&
+    effectiveMarkerStyle !== 'none' &&
+    effectiveMarkerStyle !== 'crosshair';
+  const delegatedInkDisabledBySelfCheckRef = useRef(false);
+
+  // Subscribe to Layer Inspector visibility toggles
+  useEffect(() => {
+    return subscribeLayerInspector(() => setInspectorVersion((v) => v + 1));
+  }, []);
+
+  // Apply Layer Inspector visibility overrides to writing-area layers
+  useEffect(() => {
+    const wrapper = pageWrapperRef.current;
+    if (!wrapper) return;
+    const layerIds = [
+      'paper',
+      'objects',
+      'highlighter',
+      'static',
+      'live',
+      'selection-svg',
+      'instruments',
+    ];
+    for (const id of layerIds) {
+      const nodes = wrapper.querySelectorAll<HTMLElement>(`[data-ink-layer="${id}"]`);
+      const hidden = isLayerHiddenByInspector(id);
+      nodes.forEach((node) => {
+        node.style.visibility = hidden ? 'hidden' : 'visible';
+      });
+    }
+  }, [inspectorVersion, page.id, elements.length]);
 
   // Visible sub-rectangle state (kept in ref for zero-lag canvas redraws)
   const visRectRef = useRef<VisibleRect>({ left: 0, top: 0, width: 800, height: 600 });
@@ -386,9 +454,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const [activePointerKind, setActivePointerKind] = useState<StrokeInputType>('mouse');
   const delegatedInkPresenterRef = useRef<DelegatedInkPresenter | null>(null);
   const delegatedInkInitAttemptedRef = useRef<boolean>(false);
+  const glowTrailRef = useRef<GlowTrailPoint[]>([]);
+  const glowFadeRafRef = useRef<number | null>(null);
+  const lastSamplePressureRef = useRef<number>(0.5);
   const writingFeelRef = useRef<WritingFeelConfig>(writingFeel);
   writingFeelRef.current = writingFeel;
   const effectivePerfMode = performanceMode || writingFeel.performanceMode;
+  const effectiveTrailMode = resolveEffectiveTrailMode(writingFeel);
   const lastErasePtRef = useRef<Point2D | null>(null);
   const workingElementsRef = useRef<PageElement[]>(elements);
   const baselineElementsRef = useRef<PageElement[]>(elements);
@@ -666,16 +738,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   }, []);
 
   const getEffectiveDpr = useCallback(
-    (cssWidth?: number, cssHeight?: number) => {
+    (cssWidth?: number, cssHeight?: number): number => {
       const raw = window.devicePixelRatio || 1;
-      let dpr = Math.min(2, raw);
-      if (cssWidth && cssWidth > 0 && cssWidth * dpr > MAX_CANVAS_DIM_PX) {
-        dpr = Math.max(0.5, MAX_CANVAS_DIM_PX / cssWidth);
+      if (cssWidth && cssHeight && cssWidth > 0 && cssHeight > 0) {
+        return clampCanvasSize(cssWidth, cssHeight, raw).dpr;
       }
-      if (cssHeight && cssHeight > 0 && cssHeight * dpr > MAX_CANVAS_DIM_PX) {
-        dpr = Math.max(0.5, Math.min(dpr, MAX_CANVAS_DIM_PX / cssHeight));
-      }
-      return dpr;
+      return Math.min(2, Math.max(0.5, raw));
     },
     [],
   );
@@ -687,10 +755,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       return liveCtxRef.current;
     }
     let ctx: CanvasRenderingContext2D | null = null;
-    const wantDesync = writingFeelRef.current.desynchronized;
+    const wantDesync = Boolean(writingFeelRef.current.desynchronized);
     if (wantDesync) {
       try {
-        ctx = live.getContext('2d', { desynchronized: true });
+        ctx = live.getContext('2d', { alpha: true, desynchronized: true });
         inkDiagnostics.desynchronizedActive = Boolean(ctx);
       } catch {
         inkDiagnostics.desynchronizedActive = false;
@@ -699,23 +767,36 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       inkDiagnostics.desynchronizedActive = false;
     }
     if (!ctx) {
-      ctx = live.getContext('2d');
+      ctx = live.getContext('2d', { alpha: true });
     }
+    setLayerAlphaSetting('live', true);
     liveCtxRef.current = ctx;
     return ctx;
   }, []);
+
+  // Reset cached live context whenever desynchronized option toggles (canvas element remounts via key)
+  useEffect(() => {
+    liveCtxRef.current = null;
+    delegatedInkInitAttemptedRef.current = false;
+    delegatedInkPresenterRef.current = null;
+  }, [writingFeel.desynchronized]);
 
   // Keep inkDiagnostics snapshot in sync whenever Writing Feel settings change
   useEffect(() => {
     inkDiagnostics.setWritingFeelSnapshot(writingFeel);
   }, [writingFeel]);
 
-  // Delegated ink trail setup (feature-detected, silent fallback on any error)
+  // Delegated ink trail setup (active strictly when Trail mode is "OS sync")
   useEffect(() => {
-    if (!writingFeel.delegatedInkTrail) {
+    if (effectiveTrailMode !== 'os-sync' || delegatedInkDisabledBySelfCheckRef.current) {
       delegatedInkPresenterRef.current = null;
       delegatedInkInitAttemptedRef.current = false;
-      inkDiagnostics.setDelegatedInkTrailStatus(false, 'disabled in settings');
+      inkDiagnostics.setDelegatedInkTrailStatus(
+        false,
+        delegatedInkDisabledBySelfCheckRef.current
+          ? 'disabled after layer self-check detected opaque live layer'
+          : `inactive (trail mode: ${effectiveTrailMode})`,
+      );
       return;
     }
     if (delegatedInkInitAttemptedRef.current) return;
@@ -733,7 +814,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       .then((presenter) => {
         if (cancelled) return;
         delegatedInkPresenterRef.current = presenter;
-        inkDiagnostics.setDelegatedInkTrailStatus(true, 'active');
+        inkDiagnostics.setDelegatedInkTrailStatus(true, 'active (OS sync)');
       })
       .catch((err) => {
         if (cancelled) return;
@@ -744,7 +825,24 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [writingFeel.delegatedInkTrail]);
+  }, [effectiveTrailMode, writingFeel.desynchronized]);
+
+  // Clear transient glow trail when switching modes or enabling Performance mode
+  useEffect(() => {
+    if (effectiveTrailMode !== 'glow' || effectivePerfMode) {
+      glowTrailRef.current = [];
+      if (glowFadeRafRef.current !== null) {
+        cancelAnimationFrame(glowFadeRafRef.current);
+        glowFadeRafRef.current = null;
+      }
+    }
+    return () => {
+      if (glowFadeRafRef.current !== null) {
+        cancelAnimationFrame(glowFadeRafRef.current);
+        glowFadeRafRef.current = null;
+      }
+    };
+  }, [effectivePerfMode, effectiveTrailMode]);
 
   // Pre-warm ink patterns and perfect-freehand at startup so first stroke has zero delay
   useEffect(() => {
@@ -782,21 +880,130 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   }, [displayHeight, displayWidth, refreshCachedRects]);
 
-  // Draw 3-layer static stack: Paper -> (DOM objects in between) -> Highlighter blend -> Ink & Shapes
+  const runLayerSelfCheck = useCallback(() => {
+    // Never sample pixels while the user is actively writing.
+    if (gestureModeRef.current === 'draw' || gestureModeRef.current === 'erase') return;
+    const paperCanvas = paperCanvasRef.current;
+    const highlighterCanvas = highlighterCanvasRef.current;
+    const staticCanvas = staticCanvasRef.current;
+    const liveCanvas = liveCanvasRef.current;
+    if (!paperCanvas || !highlighterCanvas || !staticCanvas || !liveCanvas) return;
+    if (paperCanvas.width < 4 || paperCanvas.height < 4) return;
+
+    const sampleX = Math.floor(paperCanvas.width / 2);
+    const sampleY = Math.floor(paperCanvas.height / 2);
+
+    // 1. Check paper layer matches expected validated paper colour when blank/ruled center
+    try {
+      const pCtx = paperCanvas.getContext('2d', { alpha: false });
+      if (pCtx && page.paper?.pattern === 'blank') {
+        const [er, eg, eb] = parseColourToRgb(validatedPaperColour);
+        const px = pCtx.getImageData(sampleX, sampleY, 1, 1).data;
+        const diff =
+          Math.abs(px[0] - er) +
+          Math.abs(px[1] - eg) +
+          Math.abs(px[2] - eb);
+        if (diff > 24) {
+          recordCanvasSelfCheckEvent(
+            'paper',
+            `pixel rgb(${px[0]},${px[1]},${px[2]}) did not match ${validatedPaperColour}`,
+            'repainted paper layer',
+          );
+          const vr = visRectRef.current;
+          const { dpr } = clampCanvasSize(vr.width, vr.height, window.devicePixelRatio || 1);
+          pCtx.save();
+          pCtx.setTransform(1, 0, 0, 1, 0, 0);
+          pCtx.fillStyle = validatedPaperColour;
+          pCtx.fillRect(0, 0, paperCanvas.width, paperCanvas.height);
+          pCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
+          drawPaperBackground(pCtx, { ...page, paper: { ...page.paper, colour: validatedPaperColour } }, dims.width, dims.height, {
+            minX: vr.left / zoom,
+            minY: vr.top / zoom,
+            maxX: (vr.left + vr.width) / zoom,
+            maxY: (vr.top + vr.height) / zoom,
+          });
+          pCtx.restore();
+        }
+      }
+    } catch {
+      // Ignore readback errors in restricted contexts.
+    }
+
+    // 2. Check transparent layers remain transparent on an empty page
+    const isEmptyPage = workingElementsRef.current.length === 0;
+    const checkTransparent = (canvas: HTMLCanvasElement, name: 'highlighter' | 'static' | 'live') => {
+      if (name !== 'live' && !isEmptyPage) return;
+      if (name === 'live' && hoverPointRef.current !== null) return;
+      try {
+        const ctx = canvas.getContext('2d', { alpha: true });
+        if (!ctx) return;
+        const px = ctx.getImageData(sampleX, sampleY, 1, 1).data;
+        if (px[3] > 8) {
+          recordCanvasSelfCheckEvent(
+            name,
+            `transparent layer had opaque pixel rgba(${px[0]},${px[1]},${px[2]},${px[3]})`,
+            name === 'live' ? 'cleared live layer & disabled delegated ink trail' : 'cleared layer',
+          );
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.restore();
+          if (name === 'live' && delegatedInkPresenterRef.current) {
+            delegatedInkDisabledBySelfCheckRef.current = true;
+            delegatedInkPresenterRef.current = null;
+            inkDiagnostics.setDelegatedInkTrailStatus(false, 'disabled after self-check');
+          }
+        }
+      } catch {
+        // Ignore readback errors.
+      }
+    };
+
+    checkTransparent(highlighterCanvas, 'highlighter');
+    checkTransparent(staticCanvas, 'static');
+    checkTransparent(liveCanvas, 'live');
+  }, [dims.height, dims.width, page, validatedPaperColour, zoom]);
+
+  const selfCheckTimerRef = useRef<number | null>(null);
+  const scheduleLayerSelfCheck = useCallback(() => {
+    if (selfCheckTimerRef.current !== null) {
+      window.clearTimeout(selfCheckTimerRef.current);
+    }
+    selfCheckTimerRef.current = window.setTimeout(() => {
+      selfCheckTimerRef.current = null;
+      runLayerSelfCheck();
+    }, 120);
+  }, [runLayerSelfCheck]);
+
+  useEffect(() => {
+    return () => {
+      if (selfCheckTimerRef.current !== null) {
+        window.clearTimeout(selfCheckTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Unified renderAll() routine painting paper, highlighter, static ink, and resetting live overlay.
+  // Never leaves a canvas cleared after creation, resize, layout change, theme change, or context recovery.
   const redrawStaticImmediate = useCallback(() => {
     staticRafRef.current = null;
+    const scroller = scrollRef.current;
     const paperCanvas = paperCanvasRef.current;
     const highlighterCanvas = highlighterCanvasRef.current;
     const staticCanvas = staticCanvasRef.current;
     const liveCanvas = liveCanvasRef.current;
     if (!paperCanvas || !highlighterCanvas || !staticCanvas || !liveCanvas) return;
 
+    // Zero-size container guard: defer sizing/painting until visible
+    if (scroller && (scroller.clientWidth < 16 || scroller.clientHeight < 16)) {
+      return;
+    }
+
     const vr = computeVisibleRect();
+    if (vr.width < 16 || vr.height < 16) return;
     visRectRef.current = vr;
 
-    const dpr = getEffectiveDpr(vr.width, vr.height);
-    const pixelW = Math.min(MAX_CANVAS_DIM_PX, Math.max(1, Math.round(vr.width * dpr)));
-    const pixelH = Math.min(MAX_CANVAS_DIM_PX, Math.max(1, Math.round(vr.height * dpr)));
+    const { dpr, pixelW, pixelH } = clampCanvasSize(vr.width, vr.height, window.devicePixelRatio || 1);
 
     const syncBox = (c: HTMLCanvasElement) => {
       c.style.left = `${vr.left}px`;
@@ -822,20 +1029,27 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
 
     const dprZoom = dpr * zoom;
+    const safePage: Page =
+      page.paper?.colour === validatedPaperColour
+        ? page
+        : { ...page, paper: { ...page.paper, colour: validatedPaperColour } };
 
-    // 1. Paper layer
-    const pCtx = paperCanvas.getContext('2d');
+    // 1. Paper layer (explicitly opaque, immediately filled with validated paper colour)
+    const pCtx = paperCanvas.getContext('2d', { alpha: false });
+    setLayerAlphaSetting('paper', false);
     if (pCtx) {
       pCtx.save();
       pCtx.setTransform(1, 0, 0, 1, 0, 0);
-      pCtx.clearRect(0, 0, pixelW, pixelH);
+      pCtx.fillStyle = validatedPaperColour;
+      pCtx.fillRect(0, 0, pixelW, pixelH);
       pCtx.setTransform(dprZoom, 0, 0, dprZoom, -vr.left * dpr, -vr.top * dpr);
-      drawPaperBackground(pCtx, page, dims.width, dims.height, visiblePageBounds);
+      drawPaperBackground(pCtx, safePage, dims.width, dims.height, visiblePageBounds);
       pCtx.restore();
     }
 
-    // 2. Highlighter layer (composited over text & objects using canvas-level alpha — no CSS mix-blend-mode)
-    const hCtx = highlighterCanvas.getContext('2d');
+    // 2. Highlighter layer (explicitly transparent)
+    const hCtx = highlighterCanvas.getContext('2d', { alpha: true });
+    setLayerAlphaSetting('highlighter', true);
     if (hCtx) {
       hCtx.save();
       hCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -844,7 +1058,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       renderPageElementsVisible(
         hCtx,
         workingElementsRef.current,
-        page,
+        safePage,
         visiblePageBounds,
         pixelW,
         pixelH,
@@ -858,8 +1072,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       );
     }
 
-    // 3. Foreground ink & shapes layer (transparent background, sits on top of objects & highlighter)
-    const sCtx = staticCanvas.getContext('2d');
+    // 3. Foreground ink & shapes layer (explicitly transparent)
+    const sCtx = staticCanvas.getContext('2d', { alpha: true });
+    setLayerAlphaSetting('static', true);
     if (sCtx) {
       sCtx.save();
       sCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -868,7 +1083,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       renderPageElementsVisible(
         sCtx,
         workingElementsRef.current,
-        page,
+        safePage,
         visiblePageBounds,
         pixelW,
         pixelH,
@@ -881,13 +1096,34 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         effectivePerfMode,
       );
     }
+
+    // 4. Live overlay layer (explicitly transparent; clear immediately after resize)
+    const lCtx = getLiveCtx();
+    if (lCtx && gestureModeRef.current === 'none') {
+      lCtx.save();
+      lCtx.setTransform(1, 0, 0, 1, 0, 0);
+      lCtx.clearRect(0, 0, pixelW, pixelH);
+      lCtx.restore();
+    }
+
     pendingAppendedStrokeIdsRef.current.clear();
     lastElementsSnapshotRef.current = workingElementsRef.current;
     lastRenderedPageIdRef.current = page.id;
     lastRenderedZoomRef.current = zoom;
     lastRenderedPerfModeRef.current = effectivePerfMode;
     lastLiveDirtyRectRef.current = null;
-  }, [computeVisibleRect, dims.height, dims.width, effectivePerfMode, getEffectiveDpr, page, zoom]);
+    scheduleLayerSelfCheck();
+  }, [
+    computeVisibleRect,
+    dims.height,
+    dims.width,
+    effectivePerfMode,
+    getLiveCtx,
+    page,
+    scheduleLayerSelfCheck,
+    validatedPaperColour,
+    zoom,
+  ]);
 
   const scheduleStaticRedraw = useCallback(() => {
     if (staticRafRef.current === null) {
@@ -928,7 +1164,45 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
     }
     redrawStaticImmediate();
-  }, [redrawStaticImmediate, elements, page.id, zoom, effectivePerfMode]);
+  }, [redrawStaticImmediate, elements, page.id, zoom, effectivePerfMode, layoutKey, theme, repairSignal]);
+
+  // Recover cleanly from browser tab visibility changes & canvas context loss/restore
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        redrawStaticImmediate();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const canvases = [
+      paperCanvasRef.current,
+      highlighterCanvasRef.current,
+      staticCanvasRef.current,
+      liveCanvasRef.current,
+    ].filter((c): c is HTMLCanvasElement => Boolean(c));
+
+    const handleLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const handleRestored = () => {
+      liveCtxRef.current = null;
+      redrawStaticImmediate();
+    };
+
+    for (const c of canvases) {
+      c.addEventListener('contextlost', handleLost);
+      c.addEventListener('contextrestored', handleRestored);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      for (const c of canvases) {
+        c.removeEventListener('contextlost', handleLost);
+        c.removeEventListener('contextrestored', handleRestored);
+      }
+    };
+  }, [redrawStaticImmediate, writingFeel.desynchronized]);
 
   const wasCollapsedRef = useRef(false);
   const autoFittedPagesRef = useRef<Set<string>>(new Set());
@@ -942,6 +1216,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     if (scroller.clientWidth >= 16 && scroller.clientHeight >= 16) {
       updateFitMetrics();
+      redrawStaticImmediate();
     }
     const ro = new ResizeObserver(() => {
       if (scroller.clientWidth < 16 || scroller.clientHeight < 16) {
@@ -954,12 +1229,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         scroller.scrollTop = latestViewportRef.current.scrollTop;
       }
       updateFitMetrics();
-      scheduleStaticRedraw();
+      // Paint immediately on resize so canvases are never shown cleared for a frame
+      redrawStaticImmediate();
     });
     ro.observe(scroller);
 
     const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    const onDprChange = () => scheduleStaticRedraw();
+    const onDprChange = () => redrawStaticImmediate();
     mq.addEventListener?.('change', onDprChange);
     window.addEventListener('resize', onDprChange);
 
@@ -968,7 +1244,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       mq.removeEventListener?.('change', onDprChange);
       window.removeEventListener('resize', onDprChange);
     };
-  }, [scheduleStaticRedraw, updateFitMetrics]);
+  }, [redrawStaticImmediate, updateFitMetrics]);
 
   // Helper to construct preview ShapeElement from start/end drag
   const buildDraftShape = useCallback(
@@ -1067,25 +1343,159 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       dpr: number,
       vr: VisibleRect,
     ): DirtyRectPx => {
+      const feel = writingFeelRef.current;
+      const style =
+        feel.penTipMarker ??
+        (feel.cursorStyle === 'crosshair'
+          ? 'crosshair'
+          : feel.cursorStyle === 'system'
+            ? 'system'
+            : 'dot-in-ring');
+
+      if (style === 'system' || style === 'none' || style === 'crosshair') {
+        return { x: 0, y: 0, w: 0, h: 0 };
+      }
+
       const baseUnits = isHighlighter ? highlighterWidth : penWidth;
-      const screenRadius = Math.max(2.2, Math.min(28, (baseUnits * zoom) / 2));
-      const radiusPage = screenRadius / zoom;
+      const strokeScreenDia = Math.max(6, Math.min(48, baseUnits * zoom));
+      const strokeRadiusPage = strokeScreenDia / 2 / zoom;
       const colour = isHighlighter ? highlighterColour : penColour;
+      const contrastOutline = darkPaper ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.88)';
+      const lightHalo = darkPaper ? 'rgba(15,23,42,0.75)' : 'rgba(255,255,255,0.95)';
+      const u = 1 / zoom;
+      let dirtyRadiusScreen = Math.max(18, strokeScreenDia / 2 + 8);
+
       ctx.save();
-      ctx.beginPath();
-      ctx.arc(pageX, pageY, radiusPage, 0, Math.PI * 2);
-      ctx.fillStyle = colour;
-      ctx.globalAlpha = isHighlighter ? Math.min(0.45, highlighterOpacity) : 0.72;
-      ctx.fill();
-      ctx.globalAlpha = 0.9;
-      ctx.lineWidth = 1.25 / zoom;
-      ctx.strokeStyle = darkPaper ? 'rgba(255,255,255,0.85)' : 'rgba(15,23,42,0.75)';
-      ctx.stroke();
+      if (style === 'dot') {
+        const r = Math.max(2.5, Math.min(10, (baseUnits * zoom) / 2)) * u;
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, r + 1.2 * u, 0, Math.PI * 2);
+        ctx.fillStyle = lightHalo;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, r, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+        ctx.lineWidth = 0.9 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+      } else if (style === 'ring') {
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, strokeRadiusPage + 0.8 * u, 0, Math.PI * 2);
+        ctx.lineWidth = 2.4 * u;
+        ctx.strokeStyle = lightHalo;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, strokeRadiusPage, 0, Math.PI * 2);
+        ctx.lineWidth = 1.4 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+      } else if (style === 'dot-in-ring') {
+        const ringR = Math.max(5 * u, strokeRadiusPage);
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, ringR + 0.7 * u, 0, Math.PI * 2);
+        ctx.lineWidth = 2.2 * u;
+        ctx.strokeStyle = lightHalo;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, ringR, 0, Math.PI * 2);
+        ctx.lineWidth = 1.2 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(pageX, pageY, 2.2 * u, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+        ctx.lineWidth = 0.7 * u;
+        ctx.strokeStyle = lightHalo;
+        ctx.stroke();
+      } else if (style === 'pen-nib') {
+        // Point lands exactly at (pageX, pageY), shaft extends bottom-right
+        dirtyRadiusScreen = 28;
+        ctx.translate(pageX, pageY);
+        ctx.rotate(-Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(14 * u, -4.5 * u);
+        ctx.lineTo(20 * u, -3.5 * u);
+        ctx.lineTo(20 * u, 3.5 * u);
+        ctx.lineTo(14 * u, 4.5 * u);
+        ctx.closePath();
+        ctx.fillStyle = lightHalo;
+        ctx.fill();
+        ctx.lineWidth = 1.2 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(8 * u, -2.5 * u);
+        ctx.lineTo(8 * u, 2.5 * u);
+        ctx.closePath();
+        ctx.fillStyle = colour;
+        ctx.fill();
+      } else if (style === 'pencil-tip') {
+        dirtyRadiusScreen = 30;
+        ctx.translate(pageX, pageY);
+        ctx.rotate(-Math.PI / 4);
+        // Wood cone
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(13 * u, -4.5 * u);
+        ctx.lineTo(22 * u, -4.5 * u);
+        ctx.lineTo(22 * u, 4.5 * u);
+        ctx.lineTo(13 * u, 4.5 * u);
+        ctx.closePath();
+        ctx.fillStyle = '#F3D2A2';
+        ctx.fill();
+        ctx.lineWidth = 1.1 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+        // Graphite lead tip
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(5.5 * u, -1.9 * u);
+        ctx.lineTo(5.5 * u, 1.9 * u);
+        ctx.closePath();
+        ctx.fillStyle = colour;
+        ctx.fill();
+        // Pencil body collar
+        ctx.fillStyle = colour;
+        ctx.fillRect(13 * u, -4.5 * u, 9 * u, 9 * u);
+        ctx.strokeRect(13 * u, -4.5 * u, 9 * u, 9 * u);
+      } else if (style === 'fountain-nib') {
+        dirtyRadiusScreen = 30;
+        ctx.translate(pageX, pageY);
+        ctx.rotate(-Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(8 * u, -5.5 * u, 15 * u, -5.5 * u);
+        ctx.lineTo(21 * u, -3.5 * u);
+        ctx.lineTo(21 * u, 3.5 * u);
+        ctx.lineTo(15 * u, 5.5 * u);
+        ctx.quadraticCurveTo(8 * u, 5.5 * u, 0, 0);
+        ctx.closePath();
+        ctx.fillStyle = '#E2E8F0';
+        ctx.fill();
+        ctx.lineWidth = 1.2 * u;
+        ctx.strokeStyle = contrastOutline;
+        ctx.stroke();
+        // Center tine slit & breather hole
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(10.5 * u, 0);
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.1 * u;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(11 * u, 0, 1.7 * u, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+      }
       ctx.restore();
 
       const cx = (pageX - vr.left / zoom) * zoom * dpr;
       const cy = (pageY - vr.top / zoom) * zoom * dpr;
-      const pad = Math.ceil((screenRadius + 6) * dpr);
+      const pad = Math.ceil(dirtyRadiusScreen * dpr);
       return {
         x: Math.floor(cx - pad),
         y: Math.floor(cy - pad),
@@ -1093,7 +1503,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         h: pad * 2,
       };
     },
-    [darkPaper, highlighterColour, highlighterOpacity, highlighterWidth, penColour, penWidth, zoom],
+    [darkPaper, highlighterColour, highlighterWidth, penColour, penWidth, zoom],
   );
 
   // Live overlay rendering via requestAnimationFrame or raw-handler immediate draw
@@ -1112,11 +1522,20 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const vr = visRectRef.current;
     const dpr = getEffectiveDpr(vr.width, vr.height);
     const feel = writingFeelRef.current;
+    const markerStyle =
+      feel.penTipMarker ??
+      (feel.cursorStyle === 'crosshair'
+        ? 'crosshair'
+        : feel.cursorStyle === 'system'
+          ? 'system'
+          : 'dot-in-ring');
     const wantsPenTip =
       !isReadOnly &&
       !spacePressedRef.current &&
       (activeTool === 'pen' || activeTool === 'highlighter') &&
-      feel.cursorStyle === 'pen-tip' &&
+      markerStyle !== 'system' &&
+      markerStyle !== 'none' &&
+      markerStyle !== 'crosshair' &&
       (lastHoverPointerTypeRef.current === 'pen' || feel.applyCursorToMouse);
 
     const clearRectClamped = (r: DirtyRectPx | null) => {
@@ -1141,8 +1560,27 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const inputType = activeInputTypeRef.current;
       const isHl = tool === 'highlighter';
       const canIncremental = isIncrementalSegmentTool(tool, inputType);
+      const trailMode = resolveEffectiveTrailMode(feel);
+      const trailCheck = getTrailEligibility(
+        trailMode,
+        tool,
+        isHl ? highlighterOpacity : penOpacity,
+        inputType,
+        penPressureSensitivity,
+        effectivePerfMode,
+        customPen,
+      );
       const predicted =
-        effectivePerfMode || feel.prediction === 'off' ? [] : predictedPointsRef.current;
+        trailMode === 'natural' && trailCheck.allowed ? predictedPointsRef.current : [];
+      const nowGlowMs = performance.now();
+      if (trailMode === 'glow' && trailCheck.allowed && glowTrailRef.current.length > 0) {
+        glowTrailRef.current = glowTrailRef.current.filter(
+          (gp) => nowGlowMs - gp.time < GLOW_TRAIL_FADE_MS,
+        );
+      } else if (trailMode !== 'glow' || !trailCheck.allowed) {
+        glowTrailRef.current = [];
+      }
+      const hasGlow = glowTrailRef.current.length > 1;
       const rawPt = latestRawPointRef.current;
       const lastBufX = buf.count > 0 ? buf.x[buf.count - 1] : 0;
       const lastBufY = buf.count > 0 ? buf.y[buf.count - 1] : 0;
@@ -1155,6 +1593,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         canIncremental &&
         buf.count > 0 &&
         predicted.length === 0 &&
+        !hasGlow &&
         !isHl &&
         !wantsPenTip &&
         !needRawBridge;
@@ -1182,11 +1621,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         lastDrawnBufferIdxRef.current = buf.count;
         lastDrawHadIncrementalBaseRef.current = true;
       } else {
-        // Compute tight dirty rect covering active sliding window + raw tip + predicted tail + pen tip marker
+        // Compute tight dirty rect covering active sliding window + raw tip + predicted tail + glow + pen tip marker
         const WINDOW = canIncremental ? Math.min(buf.count, 48) : Math.min(buf.count, 32);
         const startIdx = Math.max(0, buf.count - WINDOW);
         let nextDirty: DirtyRectPx | null = null;
-        if (buf.count > 0) {
+        if (buf.count > 0 || hasGlow) {
           let minX = Infinity;
           let minY = Infinity;
           let maxX = -Infinity;
@@ -1213,7 +1652,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             if (px > maxX) maxX = px;
             if (py > maxY) maxY = py;
           }
-          const padPx = Math.ceil(((isHl ? highlighterWidth : penWidth) * zoom + 28) * dpr);
+          if (hasGlow) {
+            for (let i = 0; i < glowTrailRef.current.length; i += 1) {
+              const gp = glowTrailRef.current[i];
+              if (gp.x < minX) minX = gp.x;
+              if (gp.y < minY) minY = gp.y;
+              if (gp.x > maxX) maxX = gp.x;
+              if (gp.y > maxY) maxY = gp.y;
+            }
+          }
+          const extraPad = hasGlow ? 36 : 28;
+          const padPx = Math.ceil(((isHl ? highlighterWidth : penWidth) * zoom + extraPad) * dpr);
           const dx = (minX * zoom - vr.left) * dpr - padPx;
           const dy = (minY * zoom - vr.top) * dpr - padPx;
           const dr = (maxX * zoom - vr.left) * dpr + padPx;
@@ -1232,8 +1681,62 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         }
         ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
 
+        // Draw transient fading Glow ribbon underneath the active ink (visual only, never saved, off in Performance mode)
+        if (hasGlow) {
+          const glowCol = getLighterGlowColour(penColour);
+          const gPts = glowTrailRef.current;
+          ctx.save();
+          ctx.strokeStyle = glowCol;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (let i = 1; i < gPts.length; i += 1) {
+            const p0 = gPts[i - 1];
+            const p1 = gPts[i];
+            const age = nowGlowMs - p1.time;
+            if (age >= GLOW_TRAIL_FADE_MS) continue;
+            const life = Math.max(0, 1 - age / GLOW_TRAIL_FADE_MS);
+            ctx.globalAlpha = life * life * 0.36;
+            ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
         if (buf.count > 0) {
+          // Single continuous stroke call: append raw bridge + Natural predicted points right inside
+          // renderSingleStroke so colour, width, opacity, style, and end shape match identically with zero seam.
           const windowPts = buf.materializeRange(startIdx, buf.count);
+          const lastReal = windowPts[windowPts.length - 1];
+          if (rawPt && needRawBridge) {
+            windowPts.push({
+              x: rawPt.x,
+              y: rawPt.y,
+              pressure: lastReal?.pressure ?? 0.5,
+              tiltX: lastReal?.tiltX ?? 0,
+              tiltY: lastReal?.tiltY ?? 0,
+              twist: lastReal?.twist ?? 0,
+              time: lastReal?.time ?? nowGlowMs,
+            });
+            drawnEndX = rawPt.x;
+            drawnEndY = rawPt.y;
+          }
+          if (predicted.length > 0) {
+            const tailAnchor = windowPts[windowPts.length - 1];
+            for (let i = 0; i < predicted.length; i += 1) {
+              windowPts.push({
+                x: predicted[i].x,
+                y: predicted[i].y,
+                pressure: tailAnchor?.pressure ?? 0.5,
+                tiltX: tailAnchor?.tiltX ?? 0,
+                tiltY: tailAnchor?.tiltY ?? 0,
+                twist: tailAnchor?.twist ?? 0,
+                time: (tailAnchor?.time ?? nowGlowMs) + (i + 1) * 4,
+              });
+            }
+          }
 
           renderSingleStroke(
             ctx,
@@ -1256,42 +1759,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               suppressEndTaper: true,
             },
           );
-
-          // Always bridge straight to newest RAW pointer point so ink tip never lags behind cursor
-          if (rawPt && needRawBridge) {
-            ctx.save();
-            ctx.globalAlpha = isHl ? highlighterOpacity : penOpacity;
-            ctx.strokeStyle = isHl ? highlighterColour : penColour;
-            ctx.lineWidth = Math.max(1.2, isHl ? highlighterWidth : penWidth);
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.beginPath();
-            ctx.moveTo(lastBufX, lastBufY);
-            ctx.lineTo(rawPt.x, rawPt.y);
-            ctx.stroke();
-            ctx.restore();
-            drawnEndX = rawPt.x;
-            drawnEndY = rawPt.y;
-          }
-
-          // Short predicted tail (cleared automatically on next real sample / frame)
-          if (predicted.length > 0) {
-            ctx.save();
-            ctx.globalAlpha = isHl
-              ? Math.min(0.42, highlighterOpacity * 0.85)
-              : Math.min(0.65, penOpacity * 0.72);
-            ctx.strokeStyle = isHl ? highlighterColour : penColour;
-            ctx.lineWidth = isHl ? highlighterWidth : Math.max(1.2, penWidth * 0.85);
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.beginPath();
-            ctx.moveTo(drawnEndX, drawnEndY);
-            for (let i = 0; i < predicted.length; i += 1) {
-              ctx.lineTo(predicted[i].x, predicted[i].y);
-            }
-            ctx.stroke();
-            ctx.restore();
-          }
         }
 
         // Draw synchronized Pen tip marker right on the same live canvas
@@ -1310,24 +1777,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         inkDiagnostics.recordInkBehindPen(behindPx);
       }
 
-      // Update OS delegated ink trail where supported & appropriate (skip highlighter, pencil, translucent, textured)
+      // Update OS delegated ink trail strictly when Trail mode is "OS sync" and pen is opaque & uniform width
       const presenter = delegatedInkPresenterRef.current;
       const lastEvt = lastTrustedDrawEventRef.current;
-      const isTexturedCustom =
-        tool === 'custom' && Boolean(customPen?.texture && customPen.texture !== 'none');
-      if (
-        presenter &&
-        feel.delegatedInkTrail &&
-        lastEvt &&
-        !isHl &&
-        tool !== 'pencil' &&
-        penOpacity >= 0.99 &&
-        !isTexturedCustom
-      ) {
+      if (trailMode === 'os-sync' && trailCheck.allowed && presenter && lastEvt) {
         try {
           presenter.updateInkTrailStartPoint(lastEvt, {
             color: penColour,
-            diameter: Math.max(1, penWidth * zoom),
+            diameter: getCurrentPressureDiameterPx(
+              penWidth,
+              tool,
+              lastSamplePressureRef.current,
+              penPressureSensitivity,
+              inputType,
+              zoom,
+              customPen,
+            ),
           });
         } catch {
           // Silent fallback — never interrupt drawing
@@ -1347,9 +1812,62 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     lastLiveDirtyRectRef.current = null;
     ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
 
+    // Draw fading Glow tail briefly after pen lifts (stops cleanly once > 300 ms old)
+    if (
+      gestureModeRef.current === 'none' &&
+      !effectivePerfMode &&
+      resolveEffectiveTrailMode(feel) === 'glow' &&
+      glowTrailRef.current.length > 1
+    ) {
+      const nowIdleMs = performance.now();
+      const remaining = glowTrailRef.current.filter(
+        (gp) => nowIdleMs - gp.time < GLOW_TRAIL_FADE_MS,
+      );
+      glowTrailRef.current = remaining;
+      if (remaining.length > 1) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        ctx.save();
+        ctx.strokeStyle = getLighterGlowColour(penColour);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < remaining.length; i += 1) {
+          const p0 = remaining[i - 1];
+          const p1 = remaining[i];
+          const life = Math.max(0, 1 - (nowIdleMs - p1.time) / GLOW_TRAIL_FADE_MS);
+          ctx.globalAlpha = life * life * 0.36;
+          ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+          if (p0.x < minX) minX = p0.x;
+          if (p0.y < minY) minY = p0.y;
+          if (p1.x > maxX) maxX = p1.x;
+          if (p1.y > maxY) maxY = p1.y;
+        }
+        ctx.restore();
+        const padPx = Math.ceil((penWidth * zoom + 36) * dpr);
+        lastLiveDirtyRectRef.current = {
+          x: (minX * zoom - vr.left) * dpr - padPx,
+          y: (minY * zoom - vr.top) * dpr - padPx,
+          w: Math.max(1, (maxX - minX) * zoom * dpr + padPx * 2),
+          h: Math.max(1, (maxY - minY) * zoom * dpr + padPx * 2),
+        };
+        if (glowFadeRafRef.current === null) {
+          glowFadeRafRef.current = requestAnimationFrame(() => {
+            glowFadeRafRef.current = null;
+            drawLiveImmediate();
+          });
+        }
+      }
+    }
+
     // Draw hover pen tip marker when idle over page
     if (gestureModeRef.current === 'none' && wantsPenTip && hoverPointRef.current) {
-      lastLiveDirtyRectRef.current = drawPenTipMarker(
+      const markerDirty = drawPenTipMarker(
         ctx,
         hoverPointRef.current.x,
         hoverPointRef.current.y,
@@ -1357,6 +1875,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         dpr,
         vr,
       );
+      lastLiveDirtyRectRef.current = unionDirtyRect(lastLiveDirtyRectRef.current, markerDirty);
       ctx.restore();
       return;
     }
@@ -2479,12 +2998,21 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       lastHoverPointerTypeRef.current = pointerType;
       setActivePointerKind(pointerType);
     }
+    const hoverMarkerStyle =
+      writingFeelRef.current.penTipMarker ??
+      (writingFeelRef.current.cursorStyle === 'crosshair'
+        ? 'crosshair'
+        : writingFeelRef.current.cursorStyle === 'system'
+          ? 'system'
+          : 'dot-in-ring');
     if (
       gestureModeRef.current === 'none' &&
       !isReadOnly &&
       !spacePressedRef.current &&
       (activeTool === 'pen' || activeTool === 'highlighter') &&
-      writingFeelRef.current.cursorStyle === 'pen-tip' &&
+      hoverMarkerStyle !== 'system' &&
+      hoverMarkerStyle !== 'none' &&
+      hoverMarkerStyle !== 'crosshair' &&
       (pointerType === 'pen' || writingFeelRef.current.applyCursorToMouse)
     ) {
       if (!cachedWrapperRectRef.current) refreshCachedRects();
@@ -2798,18 +3326,48 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
       latestRawPointRef.current = { x: latestRawX, y: latestRawY };
       lastTrustedDrawEventRef.current = nativeEvt;
+      if (buf.count > 0) {
+        lastSamplePressureRef.current = buf.pressure[buf.count - 1];
+      }
 
-      // Adaptive prediction capped at measured delay (<= 30 ms) with sharp-curve & slowdown guards
+      const activeTrailMode = resolveEffectiveTrailMode(feel);
+      const activeToolNow = activeStrokeToolRef.current;
+      const activeTrailCheck = getTrailEligibility(
+        activeTrailMode,
+        activeToolNow,
+        activeToolNow === 'highlighter' ? highlighterOpacity : penOpacity,
+        activeInputTypeRef.current,
+        penPressureSensitivity,
+        effectivePerfMode,
+        customPen,
+      );
+
+      // Visual-only Glow trail (300 ms fade, never saved, off in Performance mode)
+      if (activeTrailMode === 'glow' && activeTrailCheck.allowed) {
+        const gTime = performance.now();
+        glowTrailRef.current.push({
+          x: latestRawX,
+          y: latestRawY,
+          time: gTime,
+          width: penWidth,
+        });
+        if (glowTrailRef.current.length > 64) {
+          glowTrailRef.current.splice(0, glowTrailRef.current.length - 64);
+        }
+      }
+
+      // Natural trail: very short predicted tail (<= 20 ms) with sharp-turn, slowdown & overshoot guards
       if (
-        !effectivePerfMode &&
-        feel.prediction !== 'off' &&
+        activeTrailMode === 'natural' &&
+        activeTrailCheck.allowed &&
         typeof nativeEvt.getPredictedEvents === 'function'
       ) {
         const predicted = nativeEvt.getPredictedEvents();
         const predArr: Point2D[] = [];
         let suppress = false;
+        let maxDistPage = 24 / zoom;
 
-        // Sharp curve (>35 deg) or slowdown (>45%) guard to prevent overshoot
+        // Sharp curve (>28 deg) or slowdown (>40%) guard to prevent jump or overshoot
         if (buf.count >= 4) {
           const i3 = buf.count - 1;
           const i2 = buf.count - 2;
@@ -2824,25 +3382,30 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             const cosAngle = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (len1 * len2)));
             const angleDeg = (Math.acos(cosAngle) * 180) / Math.PI;
             const prevStep = len1 / 2;
-            if (angleDeg > 35 || len2 < prevStep * 0.55) {
+            maxDistPage = Math.min(MAX_PREDICTED_SCREEN_DIST_PX / zoom, Math.max(4 / zoom, len2 * 1.5));
+            if (angleDeg > 28 || len2 < prevStep * 0.6) {
               suppress = true;
             }
           }
         }
 
         if (!suppress && predicted.length > 0) {
-          const maxHorizonMs = Math.min(30, Math.max(8, inkDiagnostics.getRecentAvgDelayMs()));
-          const maxCount = feel.prediction === 'strong' ? 3 : 1;
+          const maxHorizonMs = Math.min(
+            MAX_NATURAL_PREDICTION_MS,
+            Math.max(8, inkDiagnostics.getRecentAvgDelayMs()),
+          );
           const baseTs = nativeEvt.timeStamp || 0;
-          for (let i = 0; i < Math.min(maxCount, predicted.length); i += 1) {
+          for (let i = 0; i < Math.min(2, predicted.length); i += 1) {
             const pe = predicted[i];
             if (baseTs > 0 && pe.timeStamp > baseTs && pe.timeStamp - baseTs > maxHorizonMs) {
               break;
             }
-            predArr.push({
-              x: (pe.clientX - wRect.left) / zoom,
-              y: (pe.clientY - wRect.top) / zoom,
-            });
+            const px = (pe.clientX - wRect.left) / zoom;
+            const py = (pe.clientY - wRect.top) / zoom;
+            if (Math.hypot(px - latestRawX, py - latestRawY) > maxDistPage) {
+              break;
+            }
+            predArr.push({ x: px, y: py });
           }
         }
         predictedPointsRef.current = predArr;
@@ -3106,6 +3669,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         liveCtx.clearRect(0, 0, live.width, live.height);
         liveCtx.restore();
       }
+      if (cancelled || effectivePerfMode || resolveEffectiveTrailMode(writingFeelRef.current) !== 'glow') {
+        glowTrailRef.current = [];
+      } else if (glowTrailRef.current.length > 1 && glowFadeRafRef.current === null) {
+        glowFadeRafRef.current = requestAnimationFrame(() => {
+          glowFadeRafRef.current = null;
+          drawLiveImmediate();
+        });
+      }
 
       if (!cancelled && points.length > 0) {
         const maxLayer = elements.reduce((max, el) => Math.max(max, el.layerOrder), 0);
@@ -3227,7 +3798,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     : activeTool === 'pointer' || activeTool === 'laser'
       ? 'none'
       : activeTool === 'line-pointer'
-        ? 'crosshair'
+        ? 'default'
         : isReadOnly
           ? 'not-allowed'
           : activeTool === 'eraser'
@@ -3236,13 +3807,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               ? 'text'
               : activeTool === 'select'
                 ? 'default'
-                : wantsCustomCursorForActiveInput && writingFeel.cursorStyle === 'pen-tip'
-                  ? 'none'
-                  : wantsCustomCursorForActiveInput && writingFeel.cursorStyle === 'crosshair'
+                : activeTool === 'pen' || activeTool === 'highlighter'
+                  ? effectiveMarkerStyle === 'crosshair'
                     ? 'crosshair'
-                    : wantsCustomCursorForActiveInput && writingFeel.cursorStyle === 'system'
+                    : effectiveMarkerStyle === 'system'
                       ? 'default'
-                      : 'crosshair';
+                      : effectiveMarkerStyle === 'none'
+                        ? 'none'
+                        : wantsCustomCursorForActiveInput && usesCanvasMarker
+                          ? 'none'
+                          : 'default'
+                  : 'default';
 
   const hasElements = elements.length > 0;
   const isObjectMode = activeTool === 'select' || activeTool === 'text';
@@ -3390,26 +3965,25 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             }
           }}
           onDoubleClick={handleDoubleClick}
-          className={`isolate relative shrink-0 overflow-hidden shadow-[0_4px_24px_rgba(15,23,42,0.12)] ${
-            isTransparentPaper
-              ? 'bg-[repeating-conic-gradient(rgba(148,163,184,0.15)_0%_25%,transparent_0%_50%)] bg-[length:18px_18px] ring-1 ring-dashed ring-slate-400/70'
-              : 'ring-1 ring-black/10'
-          }`}
+          className="isolate relative shrink-0 overflow-hidden shadow-[0_4px_24px_rgba(15,23,42,0.12)] ring-1 ring-black/10"
           style={{
             width: `${displayWidth}px`,
             height: `${displayHeight}px`,
+            backgroundColor: validatedPaperColour,
             cursor: cursorStyle,
             touchAction: isObjectMode || activeTool === 'hand' ? 'pan-x pan-y' : 'none',
           }}
         >
-          {/* Layer 1: Paper & template pattern */}
+          {/* Layer 1: Paper & template pattern (opaque, immediately painted with validated colour) */}
           <canvas
             ref={paperCanvasRef}
+            data-ink-layer="paper"
             className="pointer-events-none absolute z-0 block"
           />
 
           {/* Layer 2: Inserted Objects (Printouts, Images, Media, Attachments, Text, Equations, Bookmarks, Page breaks) */}
           <div
+            data-ink-layer="objects"
             className="pointer-events-none absolute top-0 left-0 z-10"
             style={{
               width: `${dims.width}px`,
@@ -3704,6 +4278,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
           {/* Layer 3c: Live ink stroke / pen tip marker / shape preview / selection marquee / laser */}
           <canvas
+            key={`live-${writingFeel.desynchronized ? 'desync' : 'std'}`}
             ref={liveCanvasRef}
             data-ink-layer="live"
             style={{
@@ -3718,6 +4293,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           {/* Selection bounding box, handles & alignment guides (non-interactive SVG overlay) */}
           {(selectionBounds || liveGuides.length > 0) && (
             <svg
+              data-ink-layer="selection-svg"
               width={displayWidth}
               height={displayHeight}
               viewBox={`0 0 ${dims.width} ${dims.height}`}

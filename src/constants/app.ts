@@ -87,13 +87,50 @@ export const DEFAULT_CUSTOM_PEN = {
   texture: 'none' as const,
 };
 
+export const PEN_TIP_MARKER_OPTIONS = [
+  { id: 'dot', label: 'Dot', description: 'Small solid dot with thin contrasting outline' },
+  { id: 'ring', label: 'Ring', description: 'Circle outline matching stroke width (min 6 px)' },
+  { id: 'dot-in-ring', label: 'Dot in ring', description: 'Precision dot centered inside stroke ring (default)' },
+  { id: 'pen-nib', label: 'Pen nib', description: 'Tiny nib silhouette aligned exactly on contact point' },
+  { id: 'pencil-tip', label: 'Pencil tip', description: 'Fine tapered pencil tip at contact point' },
+  { id: 'fountain-nib', label: 'Fountain nib', description: 'Classic slit fountain nib silhouette' },
+  { id: 'crosshair', label: 'Crosshair', description: 'Thin optional crosshair lines' },
+  { id: 'system', label: 'System cursor', description: 'Standard operating system pointer' },
+  { id: 'none', label: 'None (hidden)', description: 'Hide cursor marker completely over the page' },
+] as const;
+
+export const INK_TRAIL_MODE_OPTIONS = [
+  {
+    id: 'off',
+    label: 'Off',
+    description: 'Draws strictly up to the newest real pen point. No prediction or OS trail.',
+  },
+  {
+    id: 'natural',
+    label: 'Natural',
+    description: 'Very short predicted tail (max 20 ms) drawn identically as the live ink (default).',
+  },
+  {
+    id: 'os-sync',
+    label: 'OS sync',
+    description: 'Delegated browser ink trail only, for opaque uniform-width pens matched to pressure.',
+  },
+  {
+    id: 'glow',
+    label: 'Glow',
+    description: 'Soft lighter glow fading within 300 ms behind the pen tip (visual only, off in Performance mode).',
+  },
+] as const;
+
 export const DEFAULT_WRITING_FEEL = {
   preset: 'natural' as const,
   cursorStyle: 'pen-tip' as const,
-  applyCursorToMouse: false,
+  penTipMarker: 'dot-in-ring' as const,
+  applyCursorToMouse: true,
+  trailMode: 'natural' as const,
   prediction: 'light' as const,
   smoothing: 'light' as const,
-  desynchronized: true,
+  desynchronized: false,
   delegatedInkTrail: true,
   drawTiming: 'raf' as const,
   performanceMode: false,
@@ -102,15 +139,16 @@ export const DEFAULT_WRITING_FEEL = {
 export const WRITING_FEEL_PRESETS = {
   natural: {
     label: 'Natural',
-    description: 'Pen-tip marker, light prediction & smoothing, ink trail on',
+    description: 'Dot-in-ring marker, Natural trail (max 20 ms), light smoothing',
     config: { ...DEFAULT_WRITING_FEEL },
   },
   smooth: {
     label: 'Smooth',
-    description: 'Medium smoothing for neat handwriting with gentle prediction',
+    description: 'Medium smoothing for neat handwriting with Natural trail',
     config: {
       ...DEFAULT_WRITING_FEEL,
       preset: 'smooth' as const,
+      trailMode: 'natural' as const,
       prediction: 'light' as const,
       smoothing: 'medium' as const,
       delegatedInkTrail: true,
@@ -118,13 +156,14 @@ export const WRITING_FEEL_PRESETS = {
   },
   fastest: {
     label: 'Fastest',
-    description: 'Zero smoothing, light prediction, Performance mode enabled',
+    description: 'Zero smoothing, OS sync trail fallback off when unsupported, Performance mode on',
     config: {
       ...DEFAULT_WRITING_FEEL,
       preset: 'fastest' as const,
+      trailMode: 'natural' as const,
       prediction: 'light' as const,
       smoothing: 'off' as const,
-      desynchronized: true,
+      desynchronized: false,
       delegatedInkTrail: true,
       drawTiming: 'raw' as const,
       performanceMode: true,

@@ -144,15 +144,28 @@ export type PenIconStyle = 'gallery' | 'outline' | 'dots';
 export type PressureFeel = 'soft' | 'medium' | 'firm';
 export type CustomPenTexture = 'none' | 'grain' | 'soft';
 export type InkCursorStyle = 'pen-tip' | 'crosshair' | 'system';
+export type PenTipMarkerStyle =
+  | 'dot'
+  | 'ring'
+  | 'dot-in-ring'
+  | 'pen-nib'
+  | 'pencil-tip'
+  | 'fountain-nib'
+  | 'crosshair'
+  | 'system'
+  | 'none';
 export type InkPredictionLevel = 'off' | 'light' | 'strong';
 export type InkSmoothingLevel = 'off' | 'light' | 'medium' | 'strong';
 export type InkDrawTiming = 'raf' | 'raw';
+export type InkTrailMode = 'off' | 'natural' | 'os-sync' | 'glow';
 export type WritingFeelPreset = 'natural' | 'smooth' | 'fastest' | 'custom';
 
 export interface WritingFeelConfig {
   preset: WritingFeelPreset;
   cursorStyle: InkCursorStyle;
+  penTipMarker?: PenTipMarkerStyle;
   applyCursorToMouse: boolean;
+  trailMode?: InkTrailMode;
   prediction: InkPredictionLevel;
   smoothing: InkSmoothingLevel;
   desynchronized: boolean;
