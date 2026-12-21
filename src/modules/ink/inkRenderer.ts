@@ -152,6 +152,7 @@ export function drawPaperBackground(
   width: number,
   height: number,
   visibleBounds?: VisiblePageBounds,
+  preserveTransparent = false,
 ): void {
   ctx.save();
   const minX = visibleBounds ? Math.max(0, visibleBounds.minX) : 0;
@@ -159,11 +160,14 @@ export function drawPaperBackground(
   const maxX = visibleBounds ? Math.min(width, visibleBounds.maxX) : width;
   const maxY = visibleBounds ? Math.min(height, visibleBounds.maxY) : height;
 
-  const paperColour = normalizePaperColour(page.paper?.colour);
-  const darkPaper = isDarkColour(paperColour);
+  const isTransparent = preserveTransparent && page.paper?.colour?.trim().toLowerCase() === 'transparent';
+  const paperColour = isTransparent ? 'transparent' : normalizePaperColour(page.paper?.colour);
+  const darkPaper = isTransparent ? false : isDarkColour(paperColour);
 
-  ctx.fillStyle = paperColour;
-  ctx.fillRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
+  if (!isTransparent) {
+    ctx.fillStyle = paperColour;
+    ctx.fillRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
+  }
 
   const pattern = page.paper.pattern;
   const lineColour = page.paper.lineColour || (darkPaper ? '#334155' : '#CBD5E1');

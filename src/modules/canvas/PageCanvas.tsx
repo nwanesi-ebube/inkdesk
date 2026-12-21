@@ -414,7 +414,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         node.style.visibility = hidden ? 'hidden' : 'visible';
       });
     }
-  }, [inspectorVersion, page.id, elements.length]);
+  }, [inspectorVersion, page.id, elements.length, canvasRemountKey]);
 
   // Visible sub-rectangle state (kept in ref for zero-lag canvas redraws)
   const visRectRef = useRef<VisibleRect>({ left: 0, top: 0, width: 800, height: 600 });

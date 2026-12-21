@@ -1027,12 +1027,19 @@ export async function renderPageSliceToCanvas(
         : page.paper.colour === 'transparent'
           ? { ...page, paper: { ...page.paper, colour: '#FFFFFF' } }
           : page;
-    drawPaperBackground(ctx, drawPage, fullDims.width, fullDims.height, {
-      minX: slice.x,
-      minY: slice.y,
-      maxX: slice.x + slice.width,
-      maxY: slice.y + slice.height,
-    });
+    drawPaperBackground(
+      ctx,
+      drawPage,
+      fullDims.width,
+      fullDims.height,
+      {
+        minX: slice.x,
+        minY: slice.y,
+        maxX: slice.x + slice.width,
+        maxY: slice.y + slice.height,
+      },
+      options.transparentPng,
+    );
     ctx.restore();
   } else if (!options.transparentPng) {
     ctx.fillStyle = '#FFFFFF';
