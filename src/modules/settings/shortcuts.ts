@@ -153,6 +153,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     description: 'Collapse or show Reference panel toolbars without changing zoom.',
   },
   {
+    id: 'toggleToolsBar',
+    label: 'Cycle tools bar (Expanded / Compact / Hidden)',
+    category: 'Navigation & Workspace',
+    defaultCombo: 'Ctrl+\\',
+    description: 'Cycle the tools ribbon between Expanded, Compact icons, and Hidden.',
+  },
+  {
     id: 'newPage',
     label: 'Add new page',
     category: 'Files & Settings',

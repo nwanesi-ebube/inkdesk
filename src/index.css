@@ -73,6 +73,22 @@ html.ink-danger-light .bg-\[var\(--ink-danger\)\].text-white {
   }
 }
 
+/* Add-On F: 36px toolbar controls on desktop, 44px on touch devices */
+.ink-tb-btn {
+  min-height: 36px;
+}
+
+@media (pointer: coarse) {
+  .ink-tb-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+.ink-toolbar-transition {
+  transition: max-height 160ms ease, opacity 140ms ease;
+}
+
 /* TipTap rich text & tables inside page-unit canvas text boxes */
 .inkdesk-tiptap .ProseMirror {
   outline: none;

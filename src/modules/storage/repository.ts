@@ -2,6 +2,7 @@ import {
   DAY1_PEN_COLOURS,
   DAY1_PEN_WIDTHS,
   DEFAULT_CUSTOM_PEN,
+  DEFAULT_DRAW_TOOLBAR_GROUPS,
   DEFAULT_PEN_SLOTS,
   DEFAULT_WRITING_FEEL,
   ERASER_SIZE_PRESETS,
@@ -189,6 +190,12 @@ export function createDefaultSettings(): AppSettings {
     sidebarOpen: true,
     tabStripVisible: true,
     ribbonVisible: true,
+    ribbonCollapseMode: 'expanded',
+    ribbonAutoCollapse: false,
+    drawToolbarGroups: { ...DEFAULT_DRAW_TOOLBAR_GROUPS },
+    recentPenColours: ['#17233F', '#2253C8', '#C22F2F'],
+    pointerColour: '#EF4444',
+    pointerSize: 1,
     drawingBarVisible: true,
     propertiesBarVisible: true,
     thumbnailsVisible: false,
@@ -354,6 +361,17 @@ export const storageRepository = {
             ? 'off'
             : DEFAULT_WRITING_FEEL.trailMode),
       },
+      ribbonCollapseMode:
+        storedSettings?.ribbonCollapseMode ??
+        (storedSettings?.ribbonVisible === false ? 'hidden' : 'expanded'),
+      ribbonAutoCollapse: storedSettings?.ribbonAutoCollapse ?? false,
+      drawToolbarGroups: {
+        ...DEFAULT_DRAW_TOOLBAR_GROUPS,
+        ...(storedSettings?.drawToolbarGroups ?? {}),
+      },
+      recentPenColours: storedSettings?.recentPenColours ?? ['#17233F', '#2253C8', '#C22F2F'],
+      pointerColour: storedSettings?.pointerColour ?? '#EF4444',
+      pointerSize: storedSettings?.pointerSize ?? 1,
     };
 
     // Repair any old or corrupt pages whose paper colour is missing, invalid, or transparent.

@@ -49,6 +49,7 @@ import {
   isDarkColour,
   isIncrementalSegmentTool,
   normalizePaperColour,
+  parseColourToRgb,
   renderPageElementsVisible,
   renderSingleStroke,
   warmInkResources,
@@ -213,6 +214,8 @@ interface PageCanvasProps {
   repairSignal?: number;
   canvasRemountKey?: number;
   onSafeDrawingMode?: (reason: string) => void;
+  pointerColour?: string;
+  pointerSize?: number;
 }
 
 interface VisibleRect {
@@ -352,7 +355,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   repairSignal = 0,
   canvasRemountKey = 0,
   onSafeDrawingMode,
+  pointerColour = '#EF4444',
+  pointerSize = 1,
 }) => {
+  const pointerColourRef = useRef(pointerColour);
+  pointerColourRef.current = pointerColour;
+  const pointerSizeRef = useRef(pointerSize);
+  pointerSizeRef.current = pointerSize;
   const { openMenu, registerArea } = useContextMenu();
   const [fileDragOver, setFileDragOver] = useState(false);
   const [inspectorVersion, setInspectorVersion] = useState(0);
@@ -1980,11 +1989,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ctx.restore();
     }
 
+    const pColour = pointerColourRef.current || '#EF4444';
+    const pScale = Math.max(0.5, Math.min(2.5, pointerSizeRef.current || 1));
+    const [pr, pg, pb] = parseColourToRgb(pColour);
+
     // 5. Presentation Spotlight ring + subtle dim surround
     if (gestureModeRef.current === 'pointer' && pointerSpotRef.current) {
       const sp = pointerSpotRef.current;
       const vr = visRectRef.current;
-      const radius = 58 / zoom;
+      const radius = (58 * pScale) / zoom;
       ctx.save();
       ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
       ctx.beginPath();
@@ -1992,15 +2005,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2, true);
       ctx.fill('evenodd');
 
-      ctx.strokeStyle = '#FACC15';
-      ctx.lineWidth = 3 / zoom;
+      ctx.strokeStyle = pColour;
+      ctx.lineWidth = (3 * Math.max(0.8, pScale * 0.85)) / zoom;
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.9)';
+      ctx.fillStyle = `rgba(${pr}, ${pg}, ${pb}, 0.9)`;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 4.5 / zoom, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, (4.5 * Math.max(0.8, pScale * 0.85)) / zoom, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -2013,15 +2026,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const len = Math.hypot(dx, dy);
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(34, 83, 200, 0.35)';
-      ctx.lineWidth = 9 / zoom;
+      ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, 0.35)`;
+      ctx.lineWidth = (9 * pScale) / zoom;
       ctx.beginPath();
       ctx.moveTo(start.x, start.y);
       ctx.lineTo(end.x, end.y);
       ctx.stroke();
 
-      ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 3 / zoom;
+      ctx.strokeStyle = pColour;
+      ctx.lineWidth = (3 * pScale) / zoom;
       ctx.beginPath();
       ctx.moveTo(start.x, start.y);
       ctx.lineTo(end.x, end.y);
@@ -2029,8 +2042,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
       if (len > 8 / zoom) {
         const angle = Math.atan2(dy, dx);
-        const head = 14 / zoom;
-        ctx.fillStyle = '#EF4444';
+        const head = (14 * Math.max(0.85, pScale * 0.9)) / zoom;
+        ctx.fillStyle = pColour;
         ctx.beginPath();
         ctx.moveTo(end.x, end.y);
         ctx.lineTo(end.x - head * Math.cos(angle - Math.PI / 6), end.y - head * Math.sin(angle - Math.PI / 6));
@@ -2038,9 +2051,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         ctx.closePath();
         ctx.fill();
       } else {
-        ctx.fillStyle = '#EF4444';
+        ctx.fillStyle = pColour;
         ctx.beginPath();
-        ctx.arc(end.x, end.y, 5 / zoom, 0, Math.PI * 2);
+        ctx.arc(end.x, end.y, (5 * pScale) / zoom, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -2060,16 +2073,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           const p1 = fresh[i];
           const age = (now - p1.time) / LASER_TRAIL_MS;
           const alpha = Math.max(0, 1 - age);
-          // Outer red glow
-          ctx.strokeStyle = `rgba(239, 68, 68, ${alpha * 0.45})`;
-          ctx.lineWidth = (11 / zoom) * (0.35 + 0.65 * alpha);
+          // Outer coloured glow
+          ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, ${alpha * 0.45})`;
+          ctx.lineWidth = ((11 * pScale) / zoom) * (0.35 + 0.65 * alpha);
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.lineTo(p1.x, p1.y);
           ctx.stroke();
           // Bright core
-          ctx.strokeStyle = `rgba(254, 242, 242, ${alpha * 0.95})`;
-          ctx.lineWidth = (4 / zoom) * (0.35 + 0.65 * alpha);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
+          ctx.lineWidth = ((4 * pScale) / zoom) * (0.35 + 0.65 * alpha);
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.lineTo(p1.x, p1.y);
@@ -2079,9 +2092,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       } else if (fresh.length === 1) {
         const alpha = Math.max(0, 1 - (now - fresh[0].time) / LASER_TRAIL_MS);
         ctx.save();
-        ctx.fillStyle = `rgba(239, 68, 68, ${alpha * 0.85})`;
+        ctx.fillStyle = `rgba(${pr}, ${pg}, ${pb}, ${alpha * 0.85})`;
         ctx.beginPath();
-        ctx.arc(fresh[0].x, fresh[0].y, 6 / zoom, 0, Math.PI * 2);
+        ctx.arc(fresh[0].x, fresh[0].y, (6 * pScale) / zoom, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }

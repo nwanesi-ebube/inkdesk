@@ -546,12 +546,24 @@ export type ShortcutActionId =
   | 'printPage'
   | 'openSettings'
   | 'teachingMode'
-  | 'toggleReferenceTools';
+  | 'toggleReferenceTools'
+  | 'toggleToolsBar';
 
 export type KeyboardShortcutsMap = Record<ShortcutActionId, string>;
 
 export type InterfaceFontSize = 14 | 15 | 16 | 18;
 export type ToolbarStyle = 'compact' | 'labelled';
+export type RibbonCollapseMode = 'expanded' | 'compact' | 'hidden';
+export type DrawToolbarGroupId =
+  | 'write'
+  | 'edit'
+  | 'pens'
+  | 'ink'
+  | 'measure'
+  | 'point'
+  | 'assist'
+  | 'pen-settings'
+  | 'input';
 
 export interface WorkspaceDefaultsConfig {
   pageSize: PageSizePreset;
@@ -615,6 +627,12 @@ export interface AppSettings {
   sidebarOpen: boolean;
   tabStripVisible: boolean;
   ribbonVisible?: boolean;
+  ribbonCollapseMode?: RibbonCollapseMode;
+  ribbonAutoCollapse?: boolean;
+  drawToolbarGroups?: Record<DrawToolbarGroupId, boolean>;
+  recentPenColours?: string[];
+  pointerColour?: string;
+  pointerSize?: number;
   drawingBarVisible?: boolean;
   propertiesBarVisible?: boolean;
   thumbnailsVisible?: boolean;

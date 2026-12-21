@@ -54,6 +54,38 @@ export const ERASER_SIZE_PRESETS = [
   { id: 'large', label: 'Large', units: 26 },
 ] as const;
 
+export const POINTER_COLOUR_OPTIONS = [
+  { id: 'ptr-red', label: 'Laser Red', value: '#EF4444' },
+  { id: 'ptr-yellow', label: 'Spotlight Yellow', value: '#FACC15' },
+  { id: 'ptr-blue', label: 'Ink Blue', value: '#2563EB' },
+  { id: 'ptr-green', label: 'Bright Green', value: '#10B981' },
+  { id: 'ptr-purple', label: 'Violet', value: '#8B5CF6' },
+] as const;
+
+export const DEFAULT_DRAW_TOOLBAR_GROUPS = {
+  write: true,
+  edit: true,
+  pens: true,
+  ink: true,
+  measure: true,
+  point: true,
+  assist: true,
+  'pen-settings': true,
+  input: true,
+} as const;
+
+export const DRAW_TOOLBAR_GROUP_OPTIONS = [
+  { id: 'write', label: 'Write (Pen, Highlighter, Eraser)' },
+  { id: 'edit', label: 'Edit (Select, Text, Shapes, Hand)' },
+  { id: 'pens', label: 'Pen gallery' },
+  { id: 'ink', label: 'Ink colour & width' },
+  { id: 'measure', label: 'Measure (Ruler, Protractor, Compass)' },
+  { id: 'point', label: 'Point (Spotlight, Line pointer, Laser)' },
+  { id: 'assist', label: 'Assist (Snap grid, Guides, Auto-shape)' },
+  { id: 'pen-settings', label: 'Pen settings (Tip marker, Feel, Style)' },
+  { id: 'input', label: 'Input mode (Pen / Finger)' },
+] as const;
+
 export const PEN_STYLE_OPTIONS = [
   { id: 'ballpoint', label: 'Ballpoint', description: 'Even everyday writing line with light pressure' },
   { id: 'fountain', label: 'Fountain', description: 'Pressure & speed width with ink bloom and taper' },

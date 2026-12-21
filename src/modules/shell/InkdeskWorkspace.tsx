@@ -137,6 +137,7 @@ import type {
   ReferencePageLayout,
   ReferenceTab,
   ReferenceVisibleGroups,
+  RibbonCollapseMode,
   RulerState,
   SaveStatus,
   Section,
@@ -182,7 +183,7 @@ import { InsertRibbon } from '../insert/InsertRibbon';
 import { PdfInsertChoiceModal } from '../insert/PdfInsertChoiceModal';
 import { RecorderModal } from '../insert/RecorderModal';
 import { getPageDimensions, isDarkColour } from '../ink/inkRenderer';
-import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
+import { ActiveToolChip, DrawToolbar } from '../ink/DrawToolbar';
 import {
   AddElementsCommand,
   ClearElementsCommand,
@@ -265,7 +266,6 @@ import {
 } from '../text/tiptapExtensions';
 import { FloatingToolbar } from '../toolbar/FloatingToolbar';
 import { inkDiagnostics } from '../ink/inkDiagnostics';
-import { PenGalleryBar } from '../ink/PenGalleryBar';
 import { ClearPageDialog, ConfirmDialog, type ClearScope } from './ConfirmDialog';
 import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -329,13 +329,10 @@ export const InkdeskWorkspace: React.FC = () => {
   });
   const [fitContentSignal, setFitContentSignal] = useState(0);
   const [zoomInputDraft, setZoomInputDraft] = useState('100');
-  const [penTuneOpen, setPenTuneOpen] = useState(false);
-  const [markerFlyoutOpen, setMarkerFlyoutOpen] = useState(false);
   const [repairSignal, setRepairSignal] = useState(0);
   const [canvasRemountKey, setCanvasRemountKey] = useState(0);
   const [safeModeNotice, setSafeModeNotice] = useState<string | null>(null);
   const [blackSpotArmed, setBlackSpotArmed] = useState(() => isBlackSpotFinderArmed());
-  const [inputSettingsOpen, setInputSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Day 3: selection, clipboard & mathematical measuring instruments
@@ -925,6 +922,52 @@ export const InkdeskWorkspace: React.FC = () => {
     (patch: Partial<AppSettings>) => {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
+        if (!isReadOnlyRef.current) {
+          pendingRef.current.settings = next;
+          scheduleSave();
+        }
+        return next;
+      });
+    },
+    [scheduleSave],
+  );
+
+  const ribbonCollapseMode: RibbonCollapseMode =
+    settings.ribbonCollapseMode ?? (settings.ribbonVisible === false ? 'hidden' : 'expanded');
+  const ribbonAutoCollapse = Boolean(settings.ribbonAutoCollapse);
+
+  const setRibbonCollapseMode = useCallback(
+    (mode: RibbonCollapseMode) => {
+      updateSettings({
+        ribbonCollapseMode: mode,
+        ribbonVisible: mode !== 'hidden',
+      });
+    },
+    [updateSettings],
+  );
+
+  const cycleRibbonCollapseMode = useCallback(() => {
+    const next: RibbonCollapseMode =
+      ribbonCollapseMode === 'expanded'
+        ? 'compact'
+        : ribbonCollapseMode === 'compact'
+          ? 'hidden'
+          : 'expanded';
+    setRibbonCollapseMode(next);
+  }, [ribbonCollapseMode, setRibbonCollapseMode]);
+
+  const handleRecordRecentColour = useCallback(
+    (colour: string) => {
+      const normalized = colour.trim().toUpperCase();
+      if (!normalized) return;
+      setSettings((prev) => {
+        const existing = (prev.recentPenColours ?? []).filter(
+          (c) => c.toUpperCase() !== normalized,
+        );
+        const next: AppSettings = {
+          ...prev,
+          recentPenColours: [colour, ...existing].slice(0, 6),
+        };
         if (!isReadOnlyRef.current) {
           pendingRef.current.settings = next;
           scheduleSave();
@@ -3215,6 +3258,12 @@ export const InkdeskWorkspace: React.FC = () => {
         return;
       }
 
+      if (matchesShortcutEvent(e, shortcuts.toggleToolsBar)) {
+        e.preventDefault();
+        cycleRibbonCollapseMode();
+        return;
+      }
+
       if (matchesShortcutEvent(e, shortcuts.toggleSidebar)) {
         e.preventDefault();
         updateSettings({ sidebarOpen: !settings.sidebarOpen });
@@ -3366,6 +3415,7 @@ export const InkdeskWorkspace: React.FC = () => {
   }, [
     activePage,
     activePages,
+    cycleRibbonCollapseMode,
     enterTeachingMode,
     exitTeachingMode,
     floatingToolbarConfig.visible,
@@ -6174,10 +6224,11 @@ export const InkdeskWorkspace: React.FC = () => {
   ];
 
   const compact = (settings.interfaceDensity ?? 'comfortable') === 'compact';
-  const ribbonVisible = settings.ribbonVisible ?? true;
+  const ribbonVisible = ribbonCollapseMode !== 'hidden';
   const drawingBarVisible = settings.drawingBarVisible ?? true;
   const propertiesBarVisible = settings.propertiesBarVisible ?? true;
   const statusBarVisible = settings.statusBarVisible ?? true;
+  const resolvedShortcuts = resolveShortcuts(settings.shortcuts);
 
   const commitTypedZoom = () => {
     if (!activePage) return;
@@ -6398,8 +6449,13 @@ export const InkdeskWorkspace: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setActiveMenu(m.id);
-                    if (!ribbonVisible) updateSettings({ ribbonVisible: true });
+                    if (!ribbonVisible) setRibbonCollapseMode('expanded');
                   }}
+                  onDoubleClick={() => {
+                    if (activeMenu === m.id) cycleRibbonCollapseMode();
+                  }}
+                  title={`${m.label} (double-click to cycle Expanded / Compact / Hidden, or ${resolvedShortcuts.toggleToolsBar})`}
+                  aria-pressed={isActive}
                   className={`whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors lg:text-sm xl:px-2.5 ${
                     isActive
                       ? 'bg-[var(--ink-accent)] text-white'
@@ -6411,6 +6467,19 @@ export const InkdeskWorkspace: React.FC = () => {
               );
             })}
           </nav>
+
+          {!ribbonVisible && (
+            <ActiveToolChip
+              settings={settings}
+              onUpdateSettings={updateSettings}
+              onRecordRecentColour={handleRecordRecentColour}
+              onSaveFavouritePen={handleSaveFavouritePen}
+              onApplyFavouritePen={handleApplyFavouritePen}
+              onRemoveFavouritePen={handleRemoveFavouritePen}
+              onExpandToolbar={() => setRibbonCollapseMode('expanded')}
+              shortcutLabel={resolvedShortcuts.toggleToolsBar}
+            />
+          )}
 
           <div
             role="group"
@@ -6826,17 +6895,26 @@ export const InkdeskWorkspace: React.FC = () => {
       </header>
       )}
 
-      {/* Collapsed ribbon quick restore strip */}
+      {/* Mobile hidden-ribbon quick active-tool chip (desktop shows it beside top tabs) */}
       {!teachingMode && !ribbonVisible && (
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-4 text-xs text-[var(--ink-text-muted)]">
-          <span>Ribbon hidden</span>
+        <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-3 text-xs sm:hidden">
+          <ActiveToolChip
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onRecordRecentColour={handleRecordRecentColour}
+            onSaveFavouritePen={handleSaveFavouritePen}
+            onApplyFavouritePen={handleApplyFavouritePen}
+            onRemoveFavouritePen={handleRemoveFavouritePen}
+            onExpandToolbar={() => setRibbonCollapseMode('expanded')}
+            shortcutLabel={resolvedShortcuts.toggleToolsBar}
+          />
           <button
             type="button"
-            onClick={() => updateSettings({ ribbonVisible: true })}
+            onClick={() => setRibbonCollapseMode('expanded')}
             className="inline-flex items-center gap-1 font-medium text-[var(--ink-accent)] hover:underline"
           >
             <ChevronDown className="h-3.5 w-3.5" />
-            <span>Show ribbon</span>
+            <span>Show tools</span>
           </button>
         </div>
       )}
@@ -6844,8 +6922,12 @@ export const InkdeskWorkspace: React.FC = () => {
       {/* Contextual Menu Ribbon */}
       {!teachingMode && ribbonVisible && (
       <div
-        className={`relative flex shrink-0 flex-wrap items-center gap-3 border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-4 text-sm ${
-          compact ? 'min-h-9 py-1' : 'min-h-11 py-1.5'
+        className={`ink-toolbar-transition relative flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-3 text-sm sm:px-4 ${
+          ribbonCollapseMode === 'compact'
+            ? 'min-h-10 py-1'
+            : compact
+              ? 'min-h-10 py-1'
+              : 'min-h-11 py-1.5'
         }`}
       >
         {activeMenu === 'home' && activePage && (
@@ -6898,1146 +6980,47 @@ export const InkdeskWorkspace: React.FC = () => {
           />
         )}
 
-        {activeMenu === 'draw' && (() => {
-          const activeTool: ActiveCanvasTool = settings.activeTool ?? 'pen';
-          const activePenStyle = settings.activePenStyle ?? 'ballpoint';
-          const penOpacity = settings.penOpacity ?? 1;
-          const penPressure = settings.penPressureSensitivity ?? 0.75;
-          const penSmoothing = settings.penSmoothing ?? 0.55;
-          const hlColour = settings.highlighterColour ?? HIGHLIGHTER_COLOURS[0].value;
-          const hlWidth = settings.highlighterWidth ?? HIGHLIGHTER_WIDTH_PRESETS[1].units;
-          const hlOpacity = settings.highlighterOpacity ?? 0.38;
-          const eraserMode: EraserMode = settings.eraserMode ?? 'partial';
-          const eraserSize = settings.eraserSize ?? ERASER_SIZE_PRESETS[0].units;
-          const eraserTarget: EraserTarget = settings.eraserTarget ?? 'all';
-          const selectionMode: SelectionMode = settings.selectionMode ?? 'lasso';
-          const activeShapeKind: ShapeKind = settings.activeShapeKind ?? 'rectangle';
-          const shapeStrokeColour = settings.shapeStrokeColour ?? settings.defaultPenColour;
-          const shapeFillColour = settings.shapeFillColour ?? 'transparent';
-          const shapeStrokeWidth = settings.shapeStrokeWidth ?? 2.6;
-          const shapeOpacity = settings.shapeOpacity ?? 1;
-          const snapToGrid = settings.snapToGrid ?? false;
-          const alignmentGuides = settings.alignmentGuides ?? true;
-          const shapeRecognition = settings.shapeRecognition ?? true;
-          const fingerAction: FingerAction = settings.fingerAction ?? 'draw';
-          const penOnlyMode = settings.penOnlyMode ?? false;
-          const favourites = settings.favouritePens ?? [];
-          const hasGroupedSelection = selectedElements.some((el) => el.groupId !== null);
-
-          const toolButtons: {
-            id: ActiveCanvasTool;
-            label: string;
-            icon: React.ComponentType<{ className?: string }>;
-            title: string;
-          }[] = [
-            { id: 'pen', label: 'Pen', icon: Pen, title: 'Write with pen' },
-            { id: 'highlighter', label: 'Highlighter', icon: Highlighter, title: 'Highlight on dedicated blend layer' },
-            { id: 'eraser', label: 'Eraser', icon: Eraser, title: 'Erase ink or shapes' },
-            { id: 'select', label: 'Select', icon: Lasso, title: 'Select ink, shapes, text boxes, or equations' },
-            { id: 'text', label: 'Text', icon: Type, title: 'Click page to place or edit a text box' },
-            { id: 'shape', label: 'Shapes', icon: ShapesIcon, title: 'Draw lines, arrows, connectors, and geometric shapes' },
-            { id: 'hand', label: 'Hand', icon: Hand, title: 'Pan canvas (or hold Space + drag)' },
-            { id: 'pointer', label: 'Spotlight', icon: MousePointer2, title: 'Presentation spotlight pointer (not saved)' },
-            { id: 'line-pointer', label: 'Line pointer', icon: Minus, title: 'Straight-line presentation pointer (not saved)' },
-            { id: 'laser', label: 'Laser', icon: Pointer, title: 'Fading laser trail (never saved)' },
-          ];
-
-          if (!drawingBarVisible && !propertiesBarVisible) {
-            return (
-              <div className="flex w-full items-center justify-between text-xs text-[var(--ink-text-muted)]">
-                <span>Drawing bar and properties bar are hidden (toggle them under View).</span>
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ drawingBarVisible: true, propertiesBarVisible: true })}
-                  className="font-medium text-[var(--ink-accent)] hover:underline"
-                >
-                  Restore drawing bars
-                </button>
-              </div>
-            );
-          }
-
-          return (
-            <div className="flex w-full flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* Primary tool selector & instruments */}
-                  {drawingBarVisible && (
-                    <>
-                      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Drawing tools">
-                        {toolButtons.map((tb) => {
-                          const Icon = tb.icon;
-                          const isActive = activeTool === tb.id;
-                          return (
-                            <button
-                              key={tb.id}
-                              type="button"
-                              onClick={() => updateSettings({ activeTool: tb.id })}
-                              title={tb.title}
-                              aria-pressed={isActive}
-                              style={isActive ? { backgroundColor: 'var(--ink-highlight)' } : undefined}
-                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                                isActive
-                                  ? 'border-black/20 text-[#17233F] shadow-xs'
-                                  : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                              }`}
-                            >
-                              <Icon className="h-3.5 w-3.5" />
-                              <span>{tb.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      {/* Add-On B: Pen Gallery with original inline SVG icons */}
-                      <PenGalleryBar
-                        slots={settings.penSlots ?? DEFAULT_PEN_SLOTS}
-                        activeSlotId={settings.activePenSlotId ?? null}
-                        iconStyle={settings.penIconStyle ?? 'gallery'}
-                        isPenOrHighlighterActive={activeTool === 'pen' || activeTool === 'highlighter'}
-                        disabled={isReadOnly}
-                        onSelectSlot={(slot: PenSlot) => {
-                          if (slot.tool === 'highlighter') {
-                            updateSettings({
-                              activeTool: 'highlighter',
-                              activePenSlotId: slot.id,
-                              highlighterColour: slot.colour,
-                              highlighterWidth: slot.width,
-                              highlighterOpacity: slot.opacity,
-                            });
-                          } else {
-                            updateSettings({
-                              activeTool: 'pen',
-                              activePenSlotId: slot.id,
-                              activePenStyle: slot.tool,
-                              defaultPenColour: slot.colour,
-                              defaultPenWidth: slot.width,
-                              penOpacity: slot.opacity,
-                              ...(slot.nibAngleDeg !== undefined
-                                ? { calligraphyNibAngleDeg: slot.nibAngleDeg }
-                                : {}),
-                              ...(slot.pressureSensitivity !== undefined
-                                ? { penPressureSensitivity: slot.pressureSensitivity }
-                                : {}),
-                              ...(slot.smoothing !== undefined
-                                ? { penSmoothing: slot.smoothing }
-                                : {}),
-                              ...(slot.custom ? { customPen: { ...slot.custom } } : {}),
-                            });
-                          }
-                        }}
-                        onUpdateSlot={(slotId, patch) => {
-                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
-                          const nextList = list.map((s) => (s.id === slotId ? { ...s, ...patch } : s));
-                          const updated = nextList.find((s) => s.id === slotId);
-                          const settingsPatch: Partial<AppSettings> = { penSlots: nextList };
-                          if (updated && settings.activePenSlotId === slotId) {
-                            if (updated.tool === 'highlighter') {
-                              settingsPatch.highlighterColour = updated.colour;
-                              settingsPatch.highlighterWidth = updated.width;
-                              settingsPatch.highlighterOpacity = updated.opacity;
-                            } else {
-                              settingsPatch.defaultPenColour = updated.colour;
-                              settingsPatch.defaultPenWidth = updated.width;
-                              settingsPatch.penOpacity = updated.opacity;
-                              if (updated.nibAngleDeg !== undefined) {
-                                settingsPatch.calligraphyNibAngleDeg = updated.nibAngleDeg;
-                              }
-                              if (updated.custom) {
-                                settingsPatch.customPen = { ...updated.custom };
-                              }
-                            }
-                          }
-                          updateSettings(settingsPatch);
-                        }}
-                        onAddSlot={(created) => {
-                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
-                          updateSettings({ penSlots: [...list, created] });
-                        }}
-                        onDuplicateSlot={(src) => {
-                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
-                          const copy: PenSlot = {
-                            ...src,
-                            id: `slot-${crypto.randomUUID().slice(0, 8)}`,
-                            name: `${src.name} copy`.slice(0, 24),
-                            custom: src.custom ? { ...src.custom } : undefined,
-                          };
-                          updateSettings({ penSlots: [...list, copy], activePenSlotId: copy.id });
-                        }}
-                        onDeleteSlot={(slotId) => {
-                          const list = settings.penSlots ?? DEFAULT_PEN_SLOTS;
-                          if (list.length <= 1) return;
-                          const nextList = list.filter((s) => s.id !== slotId);
-                          updateSettings({
-                            penSlots: nextList,
-                            activePenSlotId:
-                              settings.activePenSlotId === slotId
-                                ? nextList[0]?.id ?? null
-                                : settings.activePenSlotId,
-                          });
-                        }}
-                        onResetSlots={() => {
-                          const defaults = DEFAULT_PEN_SLOTS.map((s) => ({
-                            ...s,
-                            custom: s.custom ? { ...s.custom } : { ...DEFAULT_CUSTOM_PEN },
-                          }));
-                          updateSettings({
-                            penSlots: defaults,
-                            activePenSlotId: defaults[0].id,
-                            activePenStyle: 'ballpoint',
-                            defaultPenColour: defaults[0].colour,
-                            defaultPenWidth: defaults[0].width,
-                            penOpacity: defaults[0].opacity,
-                          });
-                        }}
-                      />
-
-                      <div className="relative">
-                        <button
-                          type="button"
-                          onClick={() => setMarkerFlyoutOpen((v) => !v)}
-                          aria-expanded={markerFlyoutOpen}
-                          aria-haspopup="dialog"
-                          title="Choose pen tip marker style"
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                            markerFlyoutOpen
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                          }`}
-                        >
-                          <Pointer className="h-3.5 w-3.5" />
-                          <span>Tip</span>
-                        </button>
-                        {markerFlyoutOpen && (
-                          <div
-                            role="dialog"
-                            aria-label="Pen tip marker"
-                            className="absolute top-full left-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-2 shadow-xl"
-                          >
-                            <div className="mb-1.5 flex items-center justify-between px-1">
-                              <span className="text-[11px] font-semibold">Pen tip marker</span>
-                              <button
-                                type="button"
-                                onClick={() => setMarkerFlyoutOpen(false)}
-                                className="rounded p-0.5 text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]"
-                                aria-label="Close pen tip marker picker"
-                              >
-                                ×
-                              </button>
-                            </div>
-                            <PenTipMarkerPicker
-                              compact
-                              value={settings.writingFeel?.penTipMarker ?? 'dot-in-ring'}
-                              penColour={settings.defaultPenColour}
-                              penWidth={settings.defaultPenWidth}
-                              onChange={(style) => {
-                                updateSettings({
-                                  writingFeel: {
-                                    ...DEFAULT_WRITING_FEEL,
-                                    ...(settings.writingFeel ?? {}),
-                                    penTipMarker: style,
-                                    cursorStyle:
-                                      style === 'crosshair'
-                                        ? 'crosshair'
-                                        : style === 'system'
-                                          ? 'system'
-                                          : 'pen-tip',
-                                    preset: 'custom',
-                                  },
-                                });
-                                setMarkerFlyoutOpen(false);
-                              }}
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-                    </>
-                  )}
-
-                  {/* Measuring Instruments & Smart Assists */}
-                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Measuring instruments and helpers">
-                    <button
-                      type="button"
-                      onClick={() => setRulerState((r) => ({ ...r, visible: !r.visible }))}
-                      aria-pressed={rulerState.visible}
-                      title="Show or hide centimetre/millimetre ruler"
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        rulerState.visible
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                      }`}
-                    >
-                      <RulerIcon className="h-3.5 w-3.5" />
-                      <span>Ruler</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setProtractorState((p) => ({ ...p, visible: !p.visible }))}
-                      aria-pressed={protractorState.visible}
-                      title="Show or hide dual-scale protractor"
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        protractorState.visible
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                      }`}
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>Protractor</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCompassState((c) => ({ ...c, visible: !c.visible }))}
-                      aria-pressed={compassState.visible}
-                      title="Show or hide geometry compass"
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        compassState.visible
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                      }`}
-                    >
-                      <CompassIcon className="h-3.5 w-3.5" />
-                      <span>Compass</span>
-                    </button>
-
-                    <div className="mx-0.5 h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                    <button
-                      type="button"
-                      onClick={() => updateSettings({ snapToGrid: !snapToGrid })}
-                      aria-pressed={snapToGrid}
-                      title="Snap shapes and moves to 5 mm grid"
-                      className={`rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        snapToGrid
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                      }`}
-                    >
-                      Snap grid
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateSettings({ alignmentGuides: !alignmentGuides })}
-                      aria-pressed={alignmentGuides}
-                      title="Show smart alignment guides while moving items"
-                      className={`rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        alignmentGuides
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                      }`}
-                    >
-                      Guides
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateSettings({ shapeRecognition: !shapeRecognition })}
-                      aria-pressed={shapeRecognition}
-                      title="Hold still at the end of a pen stroke to straighten into a shape (Undo keeps hand-drawn ink)"
-                      className={`rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        shapeRecognition
-                          ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                          : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                      }`}
-                    >
-                      Auto-shape
-                    </button>
-                  </div>
-
-                  <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                  {/* PEN SUB-CONTROLS */}
-                  {propertiesBarVisible && activeTool === 'pen' && (
-                    <>
-                      <label className="flex items-center gap-1.5 text-xs">
-                        <span className="text-[var(--ink-text-muted)]">Style</span>
-                        <select
-                          value={activePenStyle}
-                          onChange={(e) =>
-                            updateSettings({
-                              activePenStyle: e.target.value as Exclude<PenToolKind, 'highlighter'>,
-                            })
-                          }
-                          aria-label="Pen style"
-                          className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] focus:border-[var(--ink-accent)] focus:outline-none"
-                        >
-                          {PEN_STYLE_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Pen colour">
-                        {DAY1_PEN_COLOURS.map((c) => {
-                          const selected = settings.defaultPenColour.toLowerCase() === c.value.toLowerCase();
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => updateSettings({ defaultPenColour: c.value })}
-                              title={c.label}
-                              aria-label={c.label}
-                              aria-pressed={selected}
-                              className={`flex h-6 w-6 items-center justify-center rounded-full border transition-transform ${
-                                selected
-                                  ? 'scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)] ring-offset-1 ring-offset-[var(--ink-surface-muted)]'
-                                  : 'border-black/25 hover:scale-105'
-                              }`}
-                              style={{ backgroundColor: c.value }}
-                            />
-                          );
-                        })}
-                        <label
-                          title="Custom pen colour"
-                          className="ml-0.5 flex h-6 w-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]"
-                        >
-                          <input
-                            type="color"
-                            value={settings.defaultPenColour}
-                            onChange={(e) => updateSettings({ defaultPenColour: e.target.value })}
-                            aria-label="Custom pen colour"
-                            className="h-8 w-8 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Pen width">
-                        {PEN_WIDTH_PRESETS.map((w) => {
-                          const selected = Math.abs(settings.defaultPenWidth - w.units) < 0.15;
-                          return (
-                            <button
-                              key={w.id}
-                              type="button"
-                              onClick={() => updateSettings({ defaultPenWidth: w.units })}
-                              title={`${w.label} (${w.units} units)`}
-                              aria-pressed={selected}
-                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                                selected
-                                  ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                                  : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                              }`}
-                            >
-                              <span
-                                aria-hidden="true"
-                                className="inline-block rounded-full bg-current"
-                                style={{
-                                  width: `${Math.min(12, Math.max(4, w.units * 1.15))}px`,
-                                  height: `${Math.min(12, Math.max(4, w.units * 1.15))}px`,
-                                }}
-                              />
-                              <span className="hidden xl:inline">{w.label}</span>
-                            </button>
-                          );
-                        })}
-                        <input
-                          type="range"
-                          min={1}
-                          max={24}
-                          step={0.5}
-                          value={settings.defaultPenWidth}
-                          onChange={(e) =>
-                            updateSettings({ defaultPenWidth: parseFloat(e.target.value) })
-                          }
-                          aria-label="Pen thickness slider"
-                          title={`Width: ${settings.defaultPenWidth} units`}
-                          className="ml-1 w-20 accent-[var(--ink-accent)]"
-                        />
-                        <span className="w-8 text-right text-xs tabular-nums text-[var(--ink-text-muted)]">
-                          {Math.round(settings.defaultPenWidth * 10) / 10}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPenTuneOpen((o) => !o);
-                          setInputSettingsOpen(false);
-                        }}
-                        aria-expanded={penTuneOpen}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                          penTuneOpen
-                            ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                            : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
-                        }`}
-                      >
-                        <SlidersHorizontal className="h-3.5 w-3.5" />
-                        <span>Tune & Favourites</span>
-                      </button>
-                    </>
-                  )}
-
-                  {/* HIGHLIGHTER SUB-CONTROLS */}
-                  {propertiesBarVisible && activeTool === 'highlighter' && (
-                    <>
-                      <div className="flex items-center gap-1.5" role="group" aria-label="Highlighter colour">
-                        <span className="text-xs text-[var(--ink-text-muted)]">Colour</span>
-                        {HIGHLIGHTER_COLOURS.map((c) => {
-                          const selected = hlColour.toLowerCase() === c.value.toLowerCase();
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => updateSettings({ highlighterColour: c.value })}
-                              title={c.label}
-                              aria-label={`Highlighter ${c.label}`}
-                              aria-pressed={selected}
-                              className={`h-6 w-6 rounded-full border transition-transform ${
-                                selected
-                                  ? 'scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)] ring-offset-1'
-                                  : 'border-black/20 hover:scale-105'
-                              }`}
-                              style={{ backgroundColor: c.value }}
-                            />
-                          );
-                        })}
-                        <label
-                          title="Custom highlighter colour"
-                          className="flex h-6 w-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-[var(--ink-border)] bg-[var(--ink-surface)]"
-                        >
-                          <input
-                            type="color"
-                            value={hlColour}
-                            onChange={(e) => updateSettings({ highlighterColour: e.target.value })}
-                            aria-label="Custom highlighter colour"
-                            className="h-8 w-8 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Highlighter width">
-                        {HIGHLIGHTER_WIDTH_PRESETS.map((w) => {
-                          const selected = Math.abs(hlWidth - w.units) < 0.5;
-                          return (
-                            <button
-                              key={w.id}
-                              type="button"
-                              onClick={() => updateSettings({ highlighterWidth: w.units })}
-                              aria-pressed={selected}
-                              className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                                selected
-                                  ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                                  : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)]'
-                              }`}
-                            >
-                              {w.label}
-                            </button>
-                          );
-                        })}
-                        <input
-                          type="range"
-                          min={8}
-                          max={48}
-                          step={2}
-                          value={hlWidth}
-                          onChange={(e) =>
-                            updateSettings({ highlighterWidth: parseFloat(e.target.value) })
-                          }
-                          aria-label="Highlighter width slider"
-                          className="ml-1 w-20 accent-[var(--ink-accent)]"
-                        />
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <label className="flex items-center gap-1.5 text-xs">
-                        <span className="text-[var(--ink-text-muted)]">Opacity</span>
-                        <input
-                          type="range"
-                          min={0.15}
-                          max={0.75}
-                          step={0.05}
-                          value={hlOpacity}
-                          onChange={(e) =>
-                            updateSettings({ highlighterOpacity: parseFloat(e.target.value) })
-                          }
-                          aria-label="Highlighter opacity"
-                          className="w-20 accent-[var(--ink-accent)]"
-                        />
-                        <span className="w-8 tabular-nums text-[var(--ink-text-muted)]">
-                          {Math.round(hlOpacity * 100)}%
-                        </span>
-                      </label>
-                    </>
-                  )}
-
-                  {/* ERASER SUB-CONTROLS */}
-                  {propertiesBarVisible && activeTool === 'eraser' && (
-                    <>
-                      <div className="flex items-center gap-1" role="group" aria-label="Eraser mode">
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ eraserMode: 'partial' })}
-                          aria-pressed={eraserMode === 'partial'}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                            eraserMode === 'partial'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Partial (split)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ eraserMode: 'stroke' })}
-                          aria-pressed={eraserMode === 'stroke'}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                            eraserMode === 'stroke'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Whole stroke
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ eraserMode: 'object' })}
-                          aria-pressed={eraserMode === 'object'}
-                          title="Erase whole strokes and shapes touched"
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                            eraserMode === 'object'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Object
-                        </button>
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Eraser size">
-                        {ERASER_SIZE_PRESETS.map((sz) => {
-                          const selected = Math.abs(eraserSize - sz.units) < 0.5;
-                          return (
-                            <button
-                              key={sz.id}
-                              type="button"
-                              onClick={() => updateSettings({ eraserSize: sz.units })}
-                              aria-pressed={selected}
-                              className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                                selected
-                                  ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                                  : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                              }`}
-                            >
-                              {sz.label}
-                            </button>
-                          );
-                        })}
-                        <input
-                          type="range"
-                          min={4}
-                          max={48}
-                          step={1}
-                          value={eraserSize}
-                          onChange={(e) =>
-                            updateSettings({ eraserSize: parseFloat(e.target.value) })
-                          }
-                          aria-label="Eraser size slider"
-                          className="ml-1 w-24 accent-[var(--ink-accent)]"
-                        />
-                        <span className="w-9 tabular-nums text-xs text-[var(--ink-text-muted)]">
-                          {Math.round(eraserSize)} u
-                        </span>
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Eraser target">
-                        <span className="mr-1 text-xs text-[var(--ink-text-muted)]">Target</span>
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ eraserTarget: 'all' })}
-                          aria-pressed={eraserTarget === 'all'}
-                          className={`rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                            eraserTarget === 'all'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          All ink
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ eraserTarget: 'highlighter' })}
-                          aria-pressed={eraserTarget === 'highlighter'}
-                          className={`rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                            eraserTarget === 'highlighter'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Highlighter only
-                        </button>
-                      </div>
-                    </>
-                  )}
-
-                  {/* SELECT SUB-CONTROLS */}
-                  {propertiesBarVisible && activeTool === 'select' && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1" role="group" aria-label="Selection mode">
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ selectionMode: 'lasso' })}
-                          aria-pressed={selectionMode === 'lasso'}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                            selectionMode === 'lasso'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Lasso
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateSettings({ selectionMode: 'rect' })}
-                          aria-pressed={selectionMode === 'rect'}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                            selectionMode === 'rect'
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          Rectangle
-                        </button>
-                      </div>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <button
-                        type="button"
-                        disabled={isReadOnly || selectedElements.length === 0}
-                        onClick={handleCutSelection}
-                        title="Cut (Ctrl+X)"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        <Scissors className="h-3.5 w-3.5" />
-                        <span>Cut</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={selectedElements.length === 0}
-                        onClick={handleCopySelection}
-                        title="Copy (Ctrl+C)"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>Copy</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isReadOnly || clipboardElements.length === 0}
-                        onClick={handlePasteSelection}
-                        title="Paste (Ctrl+V)"
-                        className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        Paste
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isReadOnly || selectedElements.length === 0}
-                        onClick={handleDuplicateSelection}
-                        title="Duplicate (Ctrl+D)"
-                        className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        Duplicate
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isReadOnly || selectedElements.length === 0}
-                        onClick={handleDeleteSelection}
-                        title="Delete selection"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-danger)] hover:border-[var(--ink-danger)] disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Delete</span>
-                      </button>
-
-                      <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                      <button
-                        type="button"
-                        disabled={isReadOnly || selectedElements.length < 2}
-                        onClick={handleGroupSelection}
-                        title="Group selected items (Ctrl+G)"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        <Group className="h-3.5 w-3.5" />
-                        <span>Group</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isReadOnly || !hasGroupedSelection}
-                        onClick={handleUngroupSelection}
-                        title="Ungroup (Ctrl+Shift+G)"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium hover:border-[var(--ink-accent)] disabled:opacity-40"
-                      >
-                        <Ungroup className="h-3.5 w-3.5" />
-                        <span>Ungroup</span>
-                      </button>
-
-                      {selectedElements.length > 0 && (
-                        <>
-                          <div className="h-5 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-                          <div className="flex items-center gap-1" aria-label="Change selected colour">
-                            {DAY1_PEN_COLOURS.slice(0, 6).map((c) => (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => handleRecolourSelection(c.value)}
-                                title={`Recolour to ${c.label}`}
-                                className="h-5 w-5 rounded-full border border-black/25 hover:scale-110"
-                                style={{ backgroundColor: c.value }}
-                              />
-                            ))}
-                            <input
-                              type="color"
-                              onChange={(e) => handleRecolourSelection(e.target.value)}
-                              title="Custom colour for selection"
-                              aria-label="Custom colour for selection"
-                              className="h-5 w-6 cursor-pointer rounded border border-[var(--ink-border)] bg-transparent p-0"
-                            />
-                          </div>
-                          <select
-                            defaultValue=""
-                            onChange={(e) => {
-                              const w = parseFloat(e.target.value);
-                              if (Number.isFinite(w)) handleResizeStrokeThickness(w);
-                              e.target.value = '';
-                            }}
-                            aria-label="Change selected thickness"
-                            className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs"
-                          >
-                            <option value="" disabled>
-                              Thickness…
-                            </option>
-                            {PEN_WIDTH_PRESETS.map((w) => (
-                              <option key={w.id} value={w.units}>
-                                {w.label} ({w.units} u)
-                              </option>
-                            ))}
-                          </select>
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {/* SHAPES SUB-CONTROLS */}
-                  {propertiesBarVisible && activeTool === 'shape' && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="flex items-center gap-1.5 text-xs">
-                        <span className="text-[var(--ink-text-muted)]">Shape</span>
-                        <select
-                          value={activeShapeKind}
-                          onChange={(e) =>
-                            updateSettings({ activeShapeKind: e.target.value as ShapeKind })
-                          }
-                          aria-label="Shape type"
-                          className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium"
-                        >
-                          {SHAPE_TOOL_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Shape outline colour">
-                        <span className="text-xs text-[var(--ink-text-muted)]">Line</span>
-                        {DAY1_PEN_COLOURS.slice(0, 6).map((c) => {
-                          const selected = shapeStrokeColour.toLowerCase() === c.value.toLowerCase();
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => updateSettings({ shapeStrokeColour: c.value })}
-                              title={c.label}
-                              className={`h-5 w-5 rounded-full border ${
-                                selected ? 'scale-110 ring-2 ring-[var(--ink-accent)]' : 'border-black/25'
-                              }`}
-                              style={{ backgroundColor: c.value }}
-                            />
-                          );
-                        })}
-                        <input
-                          type="color"
-                          value={shapeStrokeColour}
-                          onChange={(e) => updateSettings({ shapeStrokeColour: e.target.value })}
-                          aria-label="Custom shape outline colour"
-                          className="h-5 w-6 cursor-pointer rounded border border-[var(--ink-border)] bg-transparent p-0"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1" role="group" aria-label="Shape fill colour">
-                        <span className="text-xs text-[var(--ink-text-muted)]">Fill</span>
-                        {SHAPE_FILL_COLOURS.map((c) => {
-                          const selected = shapeFillColour.toLowerCase() === c.value.toLowerCase();
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => updateSettings({ shapeFillColour: c.value })}
-                              title={c.label}
-                              className={`h-5 w-5 rounded border text-[9px] font-bold ${
-                                selected ? 'ring-2 ring-[var(--ink-accent)]' : 'border-black/25'
-                              }`}
-                              style={{
-                                backgroundColor: c.value === 'transparent' ? '#FFFFFF' : c.value,
-                              }}
-                            >
-                              {c.value === 'transparent' ? '∅' : ''}
-                            </button>
-                          );
-                        })}
-                        <input
-                          type="color"
-                          value={shapeFillColour === 'transparent' ? '#DBEAFE' : shapeFillColour}
-                          onChange={(e) => updateSettings({ shapeFillColour: e.target.value })}
-                          title="Custom fill colour"
-                          aria-label="Custom shape fill colour"
-                          className="h-5 w-6 cursor-pointer rounded border border-[var(--ink-border)] bg-transparent p-0"
-                        />
-                      </div>
-
-                      <label className="flex items-center gap-1 text-xs">
-                        <span className="text-[var(--ink-text-muted)]">Width</span>
-                        <input
-                          type="range"
-                          min={1}
-                          max={14}
-                          step={0.5}
-                          value={shapeStrokeWidth}
-                          onChange={(e) =>
-                            updateSettings({ shapeStrokeWidth: parseFloat(e.target.value) })
-                          }
-                          aria-label="Shape thickness"
-                          className="w-16 accent-[var(--ink-accent)]"
-                        />
-                      </label>
-
-                      <label className="flex items-center gap-1 text-xs">
-                        <span className="text-[var(--ink-text-muted)]">Opacity</span>
-                        <input
-                          type="range"
-                          min={0.15}
-                          max={1}
-                          step={0.05}
-                          value={shapeOpacity}
-                          onChange={(e) =>
-                            updateSettings({ shapeOpacity: parseFloat(e.target.value) })
-                          }
-                          aria-label="Shape opacity"
-                          className="w-16 accent-[var(--ink-accent)]"
-                        />
-                      </label>
-
-                      {activeShapeKind === 'freeform' && (
-                        <span className="text-[11px] text-[var(--ink-text-muted)]">
-                          Click vertices; click start point or double-click to close.
-                        </span>
-                      )}
-                      {activeShapeKind === 'connector' && (
-                        <span className="text-[11px] text-[var(--ink-text-muted)]">
-                          Drag between shape connection dots so connectors stay attached.
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* HAND / POINTER / LASER HINTS */}
-                  {propertiesBarVisible && activeTool === 'hand' && (
-                    <span className="text-xs text-[var(--ink-text-muted)]">
-                      Drag anywhere to pan the page. Tip: hold Space from any tool to pan temporarily.
-                    </span>
-                  )}
-                  {propertiesBarVisible && activeTool === 'pointer' && (
-                    <span className="text-xs text-[var(--ink-text-muted)]">
-                      Hold and move over the page to highlight an area with a spotlight pointer (not saved).
-                    </span>
-                  )}
-                  {propertiesBarVisible && activeTool === 'laser' && (
-                    <span className="text-xs text-[var(--ink-text-muted)]">
-                      Draw temporary glowing laser trails that fade out automatically and are never saved.
-                    </span>
-                  )}
-                </div>
-
-                {/* Stylus & Touch input button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputSettingsOpen((o) => !o);
-                    setPenTuneOpen(false);
-                  }}
-                  aria-expanded={inputSettingsOpen}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                    inputSettingsOpen || penOnlyMode
-                      ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                      : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
-                  }`}
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  <span>{penOnlyMode ? 'Touch: Pen only' : `Finger: ${fingerAction}`}</span>
-                </button>
-              </div>
-
-              {/* Pen Tune & Saved Favourites drawer */}
-              {activeTool === 'pen' && penTuneOpen && (
-                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ink-border)] pt-2">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label className="flex items-center gap-2 text-xs">
-                      <span className="text-[var(--ink-text-muted)]">Opacity</span>
-                      <input
-                        type="range"
-                        min={0.1}
-                        max={1}
-                        step={0.05}
-                        value={penOpacity}
-                        onChange={(e) =>
-                          updateSettings({ penOpacity: parseFloat(e.target.value) })
-                        }
-                        className="w-20 accent-[var(--ink-accent)]"
-                      />
-                      <span className="w-9 tabular-nums">{Math.round(penOpacity * 100)}%</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 text-xs">
-                      <span className="text-[var(--ink-text-muted)]">Pressure</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={penPressure}
-                        onChange={(e) =>
-                          updateSettings({ penPressureSensitivity: parseFloat(e.target.value) })
-                        }
-                        className="w-20 accent-[var(--ink-accent)]"
-                      />
-                      <span className="w-9 tabular-nums">{Math.round(penPressure * 100)}%</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 text-xs">
-                      <span className="text-[var(--ink-text-muted)]">Smoothing</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={penSmoothing}
-                        onChange={(e) =>
-                          updateSettings({ penSmoothing: parseFloat(e.target.value) })
-                        }
-                        className="w-20 accent-[var(--ink-accent)]"
-                      />
-                      <span className="w-9 tabular-nums">{Math.round(penSmoothing * 100)}%</span>
-                    </label>
-                  </div>
-
-                  {/* Saved Favourite Pens */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-[var(--ink-text-muted)]">Favourites</span>
-                    {favourites.map((fav) => (
-                      <div
-                        key={fav.id}
-                        className="inline-flex items-center rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] text-xs"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleApplyFavouritePen(fav)}
-                          title={`Use ${fav.label}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 hover:text-[var(--ink-accent)]"
-                        >
-                          <span
-                            className="h-3 w-3 rounded-full border border-black/20"
-                            style={{ backgroundColor: fav.colour }}
-                          />
-                          <span>{fav.label}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFavouritePen(fav.id)}
-                          aria-label={`Remove ${fav.label}`}
-                          title="Remove favourite"
-                          className="px-1.5 py-1 text-[var(--ink-text-muted)] hover:text-[var(--ink-danger)]"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={handleSaveFavouritePen}
-                      className="inline-flex items-center gap-1 rounded-md border border-dashed border-[var(--ink-border)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] hover:text-[var(--ink-accent)]"
-                    >
-                      <Star className="h-3 w-3" />
-                      <span>Save current</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Touch & Stylus settings drawer */}
-              {inputSettingsOpen && (
-                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ink-border)] pt-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex items-center gap-1.5" role="group" aria-label="Single finger action">
-                      <span className="text-[var(--ink-text-muted)]">Finger action</span>
-                      {(
-                        [
-                          { id: 'draw', label: 'Draw' },
-                          { id: 'erase', label: 'Erase' },
-                          { id: 'select', label: 'Select' },
-                          { id: 'pan', label: 'Pan' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => updateSettings({ fingerAction: opt.id })}
-                          aria-pressed={fingerAction === opt.id}
-                          className={`rounded-md border px-2.5 py-1 font-medium ${
-                            fingerAction === opt.id
-                              ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] text-[var(--ink-accent)]'
-                              : 'border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
-                      <input
-                        type="checkbox"
-                        checked={penOnlyMode}
-                        onChange={(e) => updateSettings({ penOnlyMode: e.target.checked })}
-                        className="accent-[var(--ink-accent)]"
-                      />
-                      <span>Pen-only mode (ignore finger touch)</span>
-                    </label>
-                  </div>
-
-                  <p className="text-[var(--ink-text-muted)]">
-                    Two-finger pinch zooms and pans. Stylus eraser end erases automatically. Note: browsers cannot guarantee hardware palm rejection.
-                  </p>
-                </div>
-              )}
-            </div>
-          );
-        })()}
+        {activeMenu === 'draw' && (
+          <DrawToolbar
+            settings={settings}
+            collapseMode={ribbonCollapseMode}
+            autoCollapse={ribbonAutoCollapse}
+            propertiesBarVisible={propertiesBarVisible}
+            drawingBarVisible={drawingBarVisible}
+            isReadOnly={isReadOnly}
+            selectedElements={selectedElements}
+            clipboardCount={clipboardElements.length}
+            rulerVisible={rulerState.visible}
+            protractorVisible={protractorState.visible}
+            compassVisible={compassState.visible}
+            activeTiptapEditor={activeTiptapEditor}
+            activeTextElement={activeTextElement}
+            shortcuts={resolvedShortcuts}
+            onUpdateSettings={updateSettings}
+            onRecordRecentColour={handleRecordRecentColour}
+            onToggleRuler={() => setRulerState((r) => ({ ...r, visible: !r.visible }))}
+            onToggleProtractor={() => setProtractorState((p) => ({ ...p, visible: !p.visible }))}
+            onToggleCompass={() => setCompassState((c) => ({ ...c, visible: !c.visible }))}
+            onSaveFavouritePen={handleSaveFavouritePen}
+            onApplyFavouritePen={handleApplyFavouritePen}
+            onRemoveFavouritePen={handleRemoveFavouritePen}
+            onCutSelection={handleCutSelection}
+            onCopySelection={handleCopySelection}
+            onPasteSelection={handlePasteSelection}
+            onDuplicateSelection={handleDuplicateSelection}
+            onDeleteSelection={handleDeleteSelection}
+            onGroupSelection={handleGroupSelection}
+            onUngroupSelection={handleUngroupSelection}
+            onRecolourSelection={handleRecolourSelection}
+            onResizeStrokeThickness={handleResizeStrokeThickness}
+            onAlignSelection={(align) => alignTargetElements(selectedElements, align)}
+            onUpdateTextBoxStyle={handleUpdateTextBoxStyle}
+            onCycleCollapseMode={cycleRibbonCollapseMode}
+            onToolChosen={() => {
+              if (ribbonAutoCollapse) setRibbonCollapseMode('hidden');
+            }}
+          />
+        )}
 
         {activeMenu === 'view' && activePage && (() => {
           const spacingMm = Math.round((activePage.paper.spacing / UNITS_PER_MM) * 10) / 10;
@@ -8392,11 +7375,21 @@ export const InkdeskWorkspace: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateSettings({ ribbonVisible: !ribbonVisible })}
+                    onClick={cycleRibbonCollapseMode}
+                    title={`Cycle tools bar between Expanded, Compact and Hidden (${resolvedShortcuts.toggleToolsBar})`}
                     className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-0.5 font-medium hover:border-[var(--ink-accent)]"
                   >
-                    Hide ribbon
+                    Tools bar: {ribbonCollapseMode === 'expanded' ? 'Expanded' : ribbonCollapseMode === 'compact' ? 'Compact' : 'Hidden'}
                   </button>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-0.5 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={ribbonAutoCollapse}
+                      onChange={(e) => updateSettings({ ribbonAutoCollapse: e.target.checked })}
+                      className="accent-[var(--ink-accent)]"
+                    />
+                    <span>Auto-collapse</span>
+                  </label>
                   <button
                     type="button"
                     onClick={() => updateSettings({ drawingBarVisible: !drawingBarVisible })}
@@ -9286,6 +8279,8 @@ export const InkdeskWorkspace: React.FC = () => {
                     snapToGrid={settings.snapToGrid ?? false}
                     alignmentGuides={settings.alignmentGuides ?? true}
                     shapeRecognition={settings.shapeRecognition ?? true}
+                    pointerColour={settings.pointerColour}
+                    pointerSize={settings.pointerSize}
                     ruler={rulerState}
                     protractor={protractorState}
                     compass={compassState}
