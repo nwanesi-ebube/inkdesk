@@ -1,9 +1,12 @@
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
+import {isDesktopApp} from './modules/desktop/desktopBridge';
 import './index.css';
 
-if (import.meta.env.PROD) {
+if (isDesktopApp()) {
+  // Desktop builds update via electron-updater; never register a service worker.
+} else if (import.meta.env.PROD) {
   const updateSW = registerSW({
     immediate: false,
     onNeedRefresh() {

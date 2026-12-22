@@ -90,6 +90,7 @@ import type {
   TextElement,
   WritingFeelConfig,
 } from '../../types/inkdesk';
+import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
 import { PenToolIcon } from './PenIcons';
 import { PenTipMarkerPicker } from './PenTipMarkerPicker';
 import { TrailTryPad } from './TrailTryPad';
@@ -106,9 +107,6 @@ const FONT_FAMILIES = [
 ];
 
 const FONT_SIZES = ['11px', '13px', '15px', '18px', '20px', '24px', '28px', '36px', '48px'];
-
-// Priority order when horizontal space runs out (first moved to More first)
-const OVERFLOW_PRIORITY: DrawToolbarGroupId[] = ['assist', 'point', 'measure', 'pen-settings'];
 
 type OpenFlyoutId =
   | null
@@ -785,7 +783,6 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
   const [newSlotTool, setNewSlotTool] = useState<PenToolKind>('ballpoint');
   const [newSlotName, setNewSlotName] = useState('');
   const [confirmResetGallery, setConfirmResetGallery] = useState(false);
-  const [overflowGroups, setOverflowGroups] = useState<DrawToolbarGroupId[]>([]);
   const [visiblePenCount, setVisiblePenCount] = useState(6);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -836,32 +833,37 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
   const activeAssistCount =
     (snapToGrid ? 1 : 0) + (alignmentGuides ? 1 : 0) + (shapeRecognition ? 1 : 0);
 
-  // Measure container width to cleanly pack groups into More without wrapping or scrolling horizontally
+  // Dynamically fit visible pen slots to container width (OverflowBar handles group compaction & More overflow)
   useEffect(() => {
-    const el = rowARef.current;
+    const el = rootRef.current;
     if (!el) return;
+    let rafId = 0;
     const compute = () => {
       const w = el.clientWidth;
       if (w <= 0) return;
       if (w < 640) {
         setVisiblePenCount(0);
-        setOverflowGroups([...OVERFLOW_PRIORITY]);
         return;
       }
-      // Estimate visible pens and overflow priority cleanly so Row A stays 1 row
-      const nextPens = w >= 1440 ? 6 : w >= 1220 ? 5 : w >= 1060 ? 4 : w >= 920 ? 3 : 2;
+      const nextPens = w >= 1560 ? 6 : w >= 1360 ? 5 : w >= 1180 ? 4 : w >= 1000 ? 3 : 2;
       setVisiblePenCount(nextPens);
-      const overflow: DrawToolbarGroupId[] = [];
-      if (w < 1340) overflow.push('assist');
-      if (w < 1140) overflow.push('point');
-      if (w < 980) overflow.push('measure');
-      if (w < 840) overflow.push('pen-settings');
-      setOverflowGroups(overflow);
+    };
+    const schedule = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        compute();
+      });
     };
     compute();
-    const ro = new ResizeObserver(compute);
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
-    return () => ro.disconnect();
+    window.visualViewport?.addEventListener("resize", schedule);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+      window.visualViewport?.removeEventListener("resize", schedule);
+    };
   }, []);
 
   // Clamp pen gallery offset
@@ -1104,28 +1106,12 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
     });
   };
 
-  const isInOverflow = (group: DrawToolbarGroupId) => overflowGroups.includes(group);
-
-  const visibleGroupOrder: DrawToolbarGroupId[] = [
-    'write',
-    'edit',
-    'pens',
-    'ink',
-    'measure',
-    'point',
-    'assist',
-    'pen-settings',
-    'input',
-  ];
-
   const showRowA = drawingBarVisible;
   const showRowB =
     collapseMode === 'expanded' &&
     propertiesBarVisible &&
     activeTool !== 'pen' &&
     activeTool !== 'hand';
-
-  const renderedOverflowItems = OVERFLOW_PRIORITY.filter((id) => visibleGroups[id] && isInOverflow(id));
 
   const editingSlot = editingSlotId ? slots.find((s) => s.id === editingSlotId) ?? null : null;
 
@@ -2479,473 +2465,568 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
         </div>
       </div>
 
-      {/* Desktop / Tablet (>= 640px): Row A — one non-wrapping horizontal strip */}
-      {showRowA && (
-        <div
-          ref={rowARef}
-          role="toolbar"
-          aria-label="Drawing tools"
-          className="hidden w-full items-center justify-between gap-1.5 overflow-visible sm:flex"
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
-            {visibleGroupOrder.map((groupId, idx) => {
-              if (!visibleGroups[groupId]) return null;
-              if (isInOverflow(groupId)) return null;
+      {/* Desktop / Tablet (>= 640px): Row A — shared OverflowBar with always-visible right cluster */}
+      {showRowA && (() => {
+        const drawBarItems: OverflowBarItem[] = [];
 
-              const needDivider =
-                idx > 0 &&
-                visibleGroupOrder
-                  .slice(0, idx)
-                  .some((prev) => visibleGroups[prev] && !isInOverflow(prev));
-
-              return (
-                <React.Fragment key={groupId}>
-                  {needDivider && renderGroupDivider(`div-${groupId}`)}
-
-                  {/* 1. WRITE */}
-                  {groupId === 'write' && (
-                    <div
-                      data-tb-group="write"
-                      role="group"
-                      aria-label="Write tools"
-                      className="flex shrink-0 items-center gap-0.5"
+        if (visibleGroups.write) {
+          drawBarItems.push({
+            id: "write",
+            label: "Write",
+            priority: 8,
+            canOverflow: false,
+            hasLabel: true,
+            groupRole: "group",
+            groupLabel: "Write tools",
+            dataTbGroup: "write",
+            render: ({ compact: isCompactItem }) => (
+              <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+                {(
+                  [
+                    { id: "pen" as ActiveCanvasTool, label: "Pen", icon: Pen, sc: shortcuts.toolPen },
+                    {
+                      id: "highlighter" as ActiveCanvasTool,
+                      label: "Highlighter",
+                      icon: Highlighter,
+                      sc: shortcuts.toolHighlighter,
+                    },
+                    {
+                      id: "eraser" as ActiveCanvasTool,
+                      label: "Eraser",
+                      icon: Eraser,
+                      sc: shortcuts.toolEraser,
+                    },
+                  ] as const
+                ).map((tb) => {
+                  const Icon = tb.icon;
+                  const active = activeTool === tb.id;
+                  return (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      onClick={() => selectTool(tb.id)}
+                      aria-pressed={active}
+                      aria-label={`${tb.label} (${tb.sc})`}
+                      title={`${tb.label} (${tb.sc})`}
+                      style={active ? { backgroundColor: "var(--ink-highlight)" } : undefined}
+                      className={`${toolBtnClass(active)}${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
                     >
-                      {(
-                        [
-                          { id: 'pen' as ActiveCanvasTool, label: 'Pen', icon: Pen, sc: shortcuts.toolPen },
-                          {
-                            id: 'highlighter' as ActiveCanvasTool,
-                            label: 'Highlighter',
-                            icon: Highlighter,
-                            sc: shortcuts.toolHighlighter,
-                          },
-                          {
-                            id: 'eraser' as ActiveCanvasTool,
-                            label: 'Eraser',
-                            icon: Eraser,
-                            sc: shortcuts.toolEraser,
-                          },
-                        ] as const
-                      ).map((tb) => {
-                        const Icon = tb.icon;
-                        const active = activeTool === tb.id;
-                        return (
-                          <button
-                            key={tb.id}
-                            type="button"
-                            onClick={() => selectTool(tb.id)}
-                            aria-pressed={active}
-                            aria-label={`${tb.label} (${tb.sc})`}
-                            title={`${tb.label} (${tb.sc})`}
-                            style={active ? { backgroundColor: 'var(--ink-highlight)' } : undefined}
-                            className={toolBtnClass(active)}
-                          >
-                            <Icon className="h-4 w-4" />
-                            {showLabels && <span className="hidden lg:inline">{tb.label}</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {showLabels && !isCompactItem && <span>{tb.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ),
+          });
+        }
 
-                  {/* 2. EDIT */}
-                  {groupId === 'edit' && (
-                    <div
-                      data-tb-group="edit"
-                      role="group"
-                      aria-label="Edit tools"
-                      className="flex shrink-0 items-center gap-0.5"
+        if (visibleGroups.edit) {
+          drawBarItems.push({
+            id: "edit",
+            label: "Edit",
+            priority: 7,
+            canOverflow: false,
+            hasLabel: true,
+            dividerBefore: true,
+            groupRole: "group",
+            groupLabel: "Edit tools",
+            dataTbGroup: "edit",
+            render: ({ compact: isCompactItem }) => (
+              <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+                {(
+                  [
+                    {
+                      id: "select" as ActiveCanvasTool,
+                      label: "Select",
+                      icon: Lasso,
+                      sc: shortcuts.toolSelect,
+                    },
+                    {
+                      id: "text" as ActiveCanvasTool,
+                      label: "Text",
+                      icon: Type,
+                      sc: shortcuts.toolText,
+                    },
+                    {
+                      id: "shape" as ActiveCanvasTool,
+                      label: "Shapes",
+                      icon: ShapesIcon,
+                      sc: shortcuts.toolShape,
+                    },
+                    { id: "hand" as ActiveCanvasTool, label: "Hand", icon: Hand, sc: "Space" },
+                  ] as const
+                ).map((tb) => {
+                  const Icon = tb.icon;
+                  const active = activeTool === tb.id;
+                  return (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      onClick={() => selectTool(tb.id)}
+                      aria-pressed={active}
+                      aria-label={`${tb.label} (${tb.sc})`}
+                      title={`${tb.label} (${tb.sc})`}
+                      style={active ? { backgroundColor: "var(--ink-highlight)" } : undefined}
+                      className={`${toolBtnClass(active)}${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
                     >
-                      {(
-                        [
-                          {
-                            id: 'select' as ActiveCanvasTool,
-                            label: 'Select',
-                            icon: Lasso,
-                            sc: shortcuts.toolSelect,
-                          },
-                          {
-                            id: 'text' as ActiveCanvasTool,
-                            label: 'Text',
-                            icon: Type,
-                            sc: shortcuts.toolText,
-                          },
-                          {
-                            id: 'shape' as ActiveCanvasTool,
-                            label: 'Shapes',
-                            icon: ShapesIcon,
-                            sc: shortcuts.toolShape,
-                          },
-                          { id: 'hand' as ActiveCanvasTool, label: 'Hand', icon: Hand, sc: 'Space' },
-                        ] as const
-                      ).map((tb) => {
-                        const Icon = tb.icon;
-                        const active = activeTool === tb.id;
-                        return (
-                          <button
-                            key={tb.id}
-                            type="button"
-                            onClick={() => selectTool(tb.id)}
-                            aria-pressed={active}
-                            aria-label={`${tb.label} (${tb.sc})`}
-                            title={`${tb.label} (${tb.sc})`}
-                            style={active ? { backgroundColor: 'var(--ink-highlight)' } : undefined}
-                            className={toolBtnClass(active)}
-                          >
-                            <Icon className="h-4 w-4" />
-                            {showLabels && <span className="hidden 2xl:inline">{tb.label}</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {showLabels && !isCompactItem && <span>{tb.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ),
+          });
+        }
 
-                  {/* 3. PENS (compact horizontal gallery + left/right arrows + All pens menu) */}
-                  {groupId === 'pens' && (
-                    <div
-                      data-tb-group="pens"
-                      role="group"
-                      aria-label="Pen gallery"
-                      className="relative flex shrink-0 items-center gap-0.5"
+        if (visibleGroups.pens) {
+          drawBarItems.push({
+            id: "pens",
+            label: "Pens",
+            priority: 5,
+            canOverflow: false,
+            hasLabel: true,
+            dividerBefore: true,
+            groupRole: "group",
+            groupLabel: "Pen gallery",
+            dataTbGroup: "pens",
+            render: ({ compact: isCompactItem }) => (
+              <div className="relative flex shrink-0 flex-nowrap items-center gap-0.5">
+                {slots.length > visiblePenCount && visiblePenCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={clampedOffset <= 0}
+                    onClick={() => setPenOffset((o) => Math.max(0, o - 1))}
+                    aria-label="Previous pens"
+                    title="Previous pens"
+                    className="ink-tb-btn ink-tb-icon-only rounded border border-transparent px-1 text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)] disabled:opacity-30"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
+                  </button>
+                )}
+                {shownSlots.map((slot) => {
+                  const isSelected = isPenOrHlActive && activeSlotId === slot.id;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={(e) => handleSelectSlot(slot, e.currentTarget)}
+                      aria-pressed={isSelected}
+                      aria-label={slot.name}
+                      aria-expanded={openFlyout === "slot-edit" && editingSlotId === slot.id}
+                      title={
+                        isSelected
+                          ? `${slot.name} — click again to customize`
+                          : `${slot.name} (${slot.tool})`
+                      }
+                      style={
+                        isSelected && iconStyle !== "gallery"
+                          ? { backgroundColor: "var(--ink-highlight)" }
+                          : undefined
+                      }
+                      className={`ink-tb-btn ink-tb-icon-only rounded-md border px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-40 ${
+                        isSelected
+                          ? iconStyle === "gallery"
+                            ? "border-[var(--ink-accent)] bg-[var(--ink-surface)] shadow-xs ring-1 ring-[var(--ink-accent)]/40"
+                            : "border-black/20 text-[#17233F]"
+                          : "border-transparent hover:border-[var(--ink-border)] hover:bg-[var(--ink-surface)]"
+                      }`}
                     >
-                      {slots.length > visiblePenCount && (
+                      <PenToolIcon
+                        tool={slot.tool}
+                        colour={slot.colour}
+                        width={slot.width}
+                        style={iconStyle}
+                        active={isSelected}
+                        compact
+                      />
+                    </button>
+                  );
+                })}
+                {slots.length > visiblePenCount && visiblePenCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={clampedOffset >= maxPenOffset}
+                    onClick={() => setPenOffset((o) => Math.min(maxPenOffset, o + 1))}
+                    aria-label="Next pens"
+                    title="Next pens"
+                    className="ink-tb-btn ink-tb-icon-only rounded border border-transparent px-1 text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)] disabled:opacity-30"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={(e) => toggleFlyout("all-pens", e.currentTarget)}
+                  aria-expanded={openFlyout === "all-pens"}
+                  aria-haspopup="dialog"
+                  aria-label="All pens"
+                  title="All pens, add, duplicate, rename, delete or reset"
+                  className={groupBtnClass(openFlyout === "all-pens")}
+                >
+                  {showLabels && !isCompactItem && <span className="text-[11px]">All pens</span>}
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                </button>
+
+                {openFlyout === "all-pens" && (
+                  <div
+                    role="dialog"
+                    aria-label="All pens manager"
+                    className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                  >
+                    {renderAllPensContent()}
+                  </div>
+                )}
+                {openFlyout === "slot-edit" && editingSlot && (
+                  <div
+                    role="dialog"
+                    aria-label={`Customize ${editingSlot.name}`}
+                    className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                  >
+                    {renderSlotEditContent(editingSlot)}
+                  </div>
+                )}
+              </div>
+            ),
+          });
+        }
+
+        if (visibleGroups.ink) {
+          drawBarItems.push({
+            id: "ink",
+            label: "Ink",
+            priority: 6,
+            canOverflow: false,
+            hasLabel: true,
+            dividerBefore: true,
+            groupRole: "group",
+            groupLabel: "Ink colour and width",
+            dataTbGroup: "ink",
+            render: ({ compact: isCompactItem }) => (
+              <div className="relative flex shrink-0 flex-nowrap items-center gap-1">
+                {showLabels && !isCompactItem && (
+                  <div className="flex shrink-0 flex-nowrap items-center gap-1">
+                    {(activeTool === "highlighter"
+                      ? HIGHLIGHTER_COLOURS
+                      : DAY1_PEN_COLOURS.slice(0, 6)
+                    ).map((c) => {
+                      const selected = activeInkColour.toLowerCase() === c.value.toLowerCase();
+                      return (
                         <button
+                          key={c.id}
                           type="button"
-                          disabled={clampedOffset <= 0}
-                          onClick={() => setPenOffset((o) => Math.max(0, o - 1))}
-                          aria-label="Previous pens"
-                          title="Previous pens"
-                          className="ink-tb-btn flex w-6 items-center justify-center rounded border border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)] disabled:opacity-30"
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      {shownSlots.map((slot) => {
-                        const isSelected = isPenOrHlActive && activeSlotId === slot.id;
-                        return (
-                          <button
-                            key={slot.id}
-                            type="button"
-                            disabled={isReadOnly}
-                            onClick={(e) => handleSelectSlot(slot, e.currentTarget)}
-                            aria-pressed={isSelected}
-                            aria-label={slot.name}
-                            aria-expanded={openFlyout === 'slot-edit' && editingSlotId === slot.id}
-                            title={
-                              isSelected
-                                ? `${slot.name} — click again to customize`
-                                : `${slot.name} (${slot.tool})`
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            if (activeTool === "highlighter") {
+                              onUpdateSettings({ highlighterColour: c.value });
+                            } else {
+                              onUpdateSettings({ defaultPenColour: c.value });
                             }
-                            style={isSelected && iconStyle !== 'gallery' ? { backgroundColor: 'var(--ink-highlight)' } : undefined}
-                            className={`ink-tb-btn flex shrink-0 items-center justify-center rounded-md border px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] disabled:opacity-40 ${
-                              isSelected
-                                ? iconStyle === 'gallery'
-                                  ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] shadow-xs ring-1 ring-[var(--ink-accent)]/40'
-                                  : 'border-black/20 text-[#17233F]'
-                                : 'border-transparent hover:border-[var(--ink-border)] hover:bg-[var(--ink-surface)]'
-                            }`}
-                          >
-                            <PenToolIcon
-                              tool={slot.tool}
-                              colour={slot.colour}
-                              width={slot.width}
-                              style={iconStyle}
-                              active={isSelected}
-                              compact
-                            />
-                          </button>
-                        );
-                      })}
-                      {slots.length > visiblePenCount && (
-                        <button
-                          type="button"
-                          disabled={clampedOffset >= maxPenOffset}
-                          onClick={() => setPenOffset((o) => Math.min(maxPenOffset, o + 1))}
-                          aria-label="Next pens"
-                          title="Next pens"
-                          className="ink-tb-btn flex w-6 items-center justify-center rounded border border-transparent text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface)] hover:text-[var(--ink-text)] disabled:opacity-30"
-                        >
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isReadOnly}
-                        onClick={(e) => toggleFlyout('all-pens', e.currentTarget)}
-                        aria-expanded={openFlyout === 'all-pens'}
-                        aria-haspopup="dialog"
-                        title="All pens, add, duplicate, rename, delete or reset"
-                        className={groupBtnClass(openFlyout === 'all-pens')}
-                      >
-                        <span className="hidden xl:inline text-[11px]">All pens</span>
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      </button>
-
-                      {openFlyout === 'all-pens' && (
-                        <div
-                          role="dialog"
-                          aria-label="All pens manager"
-                          className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
-                        >
-                          {renderAllPensContent()}
-                        </div>
-                      )}
-                      {openFlyout === 'slot-edit' && editingSlot && (
-                        <div
-                          role="dialog"
-                          aria-label={`Customize ${editingSlot.name}`}
-                          className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
-                        >
-                          {renderSlotEditContent(editingSlot)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 4. INK (quick inline swatches in Expanded wide mode + single Ink flyout chip) */}
-                  {groupId === 'ink' && (
-                    <div
-                      data-tb-group="ink"
-                      role="group"
-                      aria-label="Ink colour and width"
-                      className="relative flex shrink-0 items-center gap-1"
-                    >
-                      {showLabels && (
-                        <div className="hidden items-center gap-1 xl:flex">
-                          {(activeTool === 'highlighter' ? HIGHLIGHTER_COLOURS : DAY1_PEN_COLOURS.slice(0, 6)).map((c) => {
-                            const selected = activeInkColour.toLowerCase() === c.value.toLowerCase();
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                disabled={isReadOnly}
-                                onClick={() => {
-                                  if (activeTool === 'highlighter') {
-                                    onUpdateSettings({ highlighterColour: c.value });
-                                  } else {
-                                    onUpdateSettings({ defaultPenColour: c.value });
-                                  }
-                                  onRecordRecentColour(c.value);
-                                }}
-                                aria-label={c.label}
-                                aria-pressed={selected}
-                                title={c.label}
-                                className={`h-5 w-5 shrink-0 rounded-full border transition-transform ${
-                                  selected
-                                    ? 'scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)]'
-                                    : 'border-black/25 hover:scale-105'
-                                }`}
-                                style={{ backgroundColor: c.value }}
-                              />
-                            );
-                          })}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isReadOnly}
-                        onClick={(e) => toggleFlyout('ink', e.currentTarget)}
-                        aria-expanded={openFlyout === 'ink'}
-                        aria-haspopup="dialog"
-                        aria-label={`Ink colour ${activeInkColour}, width ${Math.round(activeInkWidth * 10) / 10}`}
-                        title="Ink colour, width, opacity & favourites"
-                        className={`ink-tb-btn inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] ${
-                          openFlyout === 'ink'
-                            ? 'border-[var(--ink-accent)] bg-[var(--ink-surface)] ring-1 ring-[var(--ink-accent)]/40'
-                            : 'border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="h-4 w-4 rounded-full border border-black/25"
-                          style={{ backgroundColor: activeInkColour }}
+                            onRecordRecentColour(c.value);
+                          }}
+                          aria-label={c.label}
+                          aria-pressed={selected}
+                          title={c.label}
+                          className={`h-5 w-5 shrink-0 rounded-full border transition-transform ${
+                            selected
+                              ? "scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)]"
+                              : "border-black/25 hover:scale-105"
+                          }`}
+                          style={{ backgroundColor: c.value }}
                         />
-                        <span className="tabular-nums text-[11px] font-semibold">
-                          {Math.round(activeInkWidth * 10) / 10}
-                        </span>
-                        <ChevronDown className="h-3 w-3 text-[var(--ink-text-muted)]" />
-                      </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={(e) => toggleFlyout("ink", e.currentTarget)}
+                  aria-expanded={openFlyout === "ink"}
+                  aria-haspopup="dialog"
+                  aria-label={`Ink colour ${activeInkColour}, width ${Math.round(activeInkWidth * 10) / 10}`}
+                  title="Ink colour, width, opacity & favourites"
+                  className={`ink-tb-btn rounded-md border px-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-accent)] ${
+                    openFlyout === "ink"
+                      ? "border-[var(--ink-accent)] bg-[var(--ink-surface)] ring-1 ring-[var(--ink-accent)]/40"
+                      : "border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 rounded-full border border-black/25"
+                    style={{ backgroundColor: activeInkColour }}
+                  />
+                  <span className="tabular-nums text-[11px] font-semibold">
+                    {Math.round(activeInkWidth * 10) / 10}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-text-muted)]" />
+                </button>
 
-                      {openFlyout === 'ink' && (
-                        <div
-                          role="dialog"
-                          aria-label="Ink options"
-                          className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
-                        >
-                          <InkFlyoutPanel
-                            settings={settings}
-                            activeTool={activeTool}
-                            disabled={isReadOnly}
-                            onUpdateSettings={onUpdateSettings}
-                            onRecordRecentColour={onRecordRecentColour}
-                            onSaveFavouritePen={onSaveFavouritePen}
-                            onApplyFavouritePen={onApplyFavouritePen}
-                            onRemoveFavouritePen={onRemoveFavouritePen}
-                            onClose={() => setOpenFlyout(null)}
-                          />
-                        </div>
-                      )}
-                    </div>
+                {openFlyout === "ink" && (
+                  <div
+                    role="dialog"
+                    aria-label="Ink options"
+                    className="absolute top-full left-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                  >
+                    <InkFlyoutPanel
+                      settings={settings}
+                      activeTool={activeTool}
+                      disabled={isReadOnly}
+                      onUpdateSettings={onUpdateSettings}
+                      onRecordRecentColour={onRecordRecentColour}
+                      onSaveFavouritePen={onSaveFavouritePen}
+                      onApplyFavouritePen={onApplyFavouritePen}
+                      onRemoveFavouritePen={onRemoveFavouritePen}
+                      onClose={() => setOpenFlyout(null)}
+                    />
+                  </div>
+                )}
+              </div>
+            ),
+          });
+        }
+
+        if (visibleGroups.measure) {
+          drawBarItems.push({
+            id: "measure",
+            label: "Measure",
+            priority: 3,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            dataTbGroup: "measure",
+            renderMenu: () => renderMeasureItems(),
+            render: ({ compact: isCompactItem }) => (
+              <div className="relative flex shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => toggleFlyout("measure", e.currentTarget)}
+                  aria-expanded={openFlyout === "measure"}
+                  aria-haspopup="menu"
+                  aria-label="Measure instruments"
+                  title="Ruler, Protractor & Compass"
+                  className={groupBtnClass(openFlyout === "measure" || activeMeasureCount > 0)}
+                >
+                  <RulerIcon className="h-4 w-4 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Measure</span>}
+                  {activeMeasureCount > 0 && (
+                    <span className="rounded bg-[var(--ink-accent)] px-1 text-[10px] font-semibold text-white">
+                      {activeMeasureCount}
+                    </span>
                   )}
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                </button>
+                {openFlyout === "measure" && (
+                  <div
+                    role="menu"
+                    aria-label="Measuring instruments"
+                    className="absolute top-full right-0 z-50 mt-1.5 w-56 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-1.5 shadow-2xl"
+                  >
+                    {renderMeasureItems()}
+                  </div>
+                )}
+              </div>
+            ),
+          });
+        }
 
-                  {/* 5. MEASURE */}
-                  {groupId === 'measure' && (
-                    <div data-tb-group="measure" className="relative shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => toggleFlyout('measure', e.currentTarget)}
-                        aria-expanded={openFlyout === 'measure'}
-                        aria-haspopup="menu"
-                        aria-label="Measure instruments"
-                        title="Ruler, Protractor & Compass"
-                        className={groupBtnClass(openFlyout === 'measure' || activeMeasureCount > 0)}
-                      >
-                        <RulerIcon className="h-4 w-4" />
-                        {showLabels && <span className="hidden lg:inline">Measure</span>}
-                        {activeMeasureCount > 0 && (
-                          <span className="rounded bg-[var(--ink-accent)] px-1 text-[10px] font-semibold text-white">
-                            {activeMeasureCount}
-                          </span>
-                        )}
-                        <ChevronDown className="h-3 w-3" />
-                      </button>
-                      {openFlyout === 'measure' && (
-                        <div
-                          role="menu"
-                          aria-label="Measuring instruments"
-                          className="absolute top-full right-0 z-50 mt-1.5 w-56 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-1.5 shadow-2xl"
-                        >
-                          {renderMeasureItems()}
-                        </div>
-                      )}
-                    </div>
-                  )}
+        if (visibleGroups.point) {
+          drawBarItems.push({
+            id: "point",
+            label: "Point",
+            priority: 2,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            dataTbGroup: "point",
+            renderMenu: () => renderPointItems(),
+            render: ({ compact: isCompactItem }) => (
+              <div className="relative flex shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => toggleFlyout("point", e.currentTarget)}
+                  aria-expanded={openFlyout === "point"}
+                  aria-haspopup="menu"
+                  aria-label="Presentation pointers"
+                  title="Spotlight, Line pointer & Laser"
+                  style={isPointerActive ? { backgroundColor: "var(--ink-highlight)" } : undefined}
+                  className={
+                    isPointerActive ? toolBtnClass(true) : groupBtnClass(openFlyout === "point")
+                  }
+                >
+                  <Radio className="h-4 w-4 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Point</span>}
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                </button>
+                {openFlyout === "point" && (
+                  <div
+                    role="menu"
+                    aria-label="Presentation pointers"
+                    className="absolute top-full right-0 z-50 mt-1.5 w-60 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-1.5 shadow-2xl"
+                  >
+                    {renderPointItems()}
+                  </div>
+                )}
+              </div>
+            ),
+          });
+        }
 
-                  {/* 6. POINT */}
-                  {groupId === 'point' && (
-                    <div data-tb-group="point" className="relative shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => toggleFlyout('point', e.currentTarget)}
-                        aria-expanded={openFlyout === 'point'}
-                        aria-haspopup="menu"
-                        aria-label="Presentation pointers"
-                        title="Spotlight, Line pointer & Laser"
-                        style={isPointerActive ? { backgroundColor: 'var(--ink-highlight)' } : undefined}
-                        className={isPointerActive ? toolBtnClass(true) : groupBtnClass(openFlyout === 'point')}
-                      >
-                        <Radio className="h-4 w-4" />
-                        {showLabels && <span className="hidden lg:inline">Point</span>}
-                        <ChevronDown className="h-3 w-3" />
-                      </button>
-                      {openFlyout === 'point' && (
-                        <div
-                          role="menu"
-                          aria-label="Presentation pointers"
-                          className="absolute top-full right-0 z-50 mt-1.5 w-60 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-1.5 shadow-2xl"
-                        >
-                          {renderPointItems()}
-                        </div>
-                      )}
-                    </div>
-                  )}
+        if (visibleGroups.assist) {
+          drawBarItems.push({
+            id: "assist",
+            label: "Assist",
+            priority: 1,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            groupRole: "group",
+            groupLabel: "Drawing assists",
+            dataTbGroup: "assist",
+            renderMenu: () => renderAssistItems(),
+            render: ({ compact: isCompactItem }) => (
+              <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ snapToGrid: !snapToGrid })}
+                  aria-pressed={snapToGrid}
+                  aria-label="Snap grid"
+                  title="Snap shapes and moves to 5 mm grid"
+                  className={`${groupBtnClass(snapToGrid)}${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                >
+                  <Grid className="h-3.5 w-3.5 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Snap</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ alignmentGuides: !alignmentGuides })}
+                  aria-pressed={alignmentGuides}
+                  aria-label="Guides"
+                  title="Show smart alignment guides"
+                  className={`${groupBtnClass(alignmentGuides)}${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Guides</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ shapeRecognition: !shapeRecognition })}
+                  aria-pressed={shapeRecognition}
+                  aria-label="Auto-shape"
+                  title="Hold still at end of stroke to straighten into a shape"
+                  className={`${groupBtnClass(shapeRecognition)}${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                >
+                  <Wand2 className="h-3.5 w-3.5 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Auto-shape</span>}
+                </button>
+              </div>
+            ),
+          });
+        }
 
-                  {/* 7. ASSIST */}
-                  {groupId === 'assist' && (
-                    <div
-                      data-tb-group="assist"
-                      role="group"
-                      aria-label="Drawing assists"
-                      className="flex shrink-0 items-center gap-0.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ snapToGrid: !snapToGrid })}
-                        aria-pressed={snapToGrid}
-                        aria-label="Snap grid"
-                        title="Snap shapes and moves to 5 mm grid"
-                        className={groupBtnClass(snapToGrid)}
-                      >
-                        <Grid className="h-3.5 w-3.5" />
-                        {showLabels && <span className="hidden 2xl:inline">Snap</span>}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ alignmentGuides: !alignmentGuides })}
-                        aria-pressed={alignmentGuides}
-                        aria-label="Guides"
-                        title="Show smart alignment guides"
-                        className={groupBtnClass(alignmentGuides)}
-                      >
-                        <Layers className="h-3.5 w-3.5" />
-                        {showLabels && <span className="hidden 2xl:inline">Guides</span>}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ shapeRecognition: !shapeRecognition })}
-                        aria-pressed={shapeRecognition}
-                        aria-label="Auto-shape"
-                        title="Hold still at end of stroke to straighten into a shape"
-                        className={groupBtnClass(shapeRecognition)}
-                      >
-                        <Wand2 className="h-3.5 w-3.5" />
-                        {showLabels && <span className="hidden 2xl:inline">Auto-shape</span>}
-                      </button>
-                    </div>
-                  )}
+        if (visibleGroups["pen-settings"]) {
+          drawBarItems.push({
+            id: "pen-settings",
+            label: "Pen settings",
+            priority: 4,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            dataTbGroup: "pen-settings",
+            renderMenu: () => renderPenSettingsContent(),
+            render: ({ compact: isCompactItem }) => (
+              <div className="relative flex shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => toggleFlyout("pen-settings", e.currentTarget)}
+                  aria-expanded={openFlyout === "pen-settings"}
+                  aria-haspopup="dialog"
+                  aria-label="Pen settings: Tip marker, Feel, Pressure, Style"
+                  title="Pen settings — Tip marker, Feel, Pressure feel & Icon style"
+                  className={`${groupBtnClass(openFlyout === "pen-settings")} px-2.5${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                >
+                  <Settings2 className="h-4 w-4 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Pen settings</span>}
+                </button>
+                {openFlyout === "pen-settings" && (
+                  <div
+                    role="dialog"
+                    aria-label="Pen settings"
+                    className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                  >
+                    {renderPenSettingsContent()}
+                  </div>
+                )}
+              </div>
+            ),
+          });
+        }
 
-                  {/* 8. PEN SETTINGS */}
-                  {groupId === 'pen-settings' && (
-                    <div data-tb-group="pen-settings" className="relative shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => toggleFlyout('pen-settings', e.currentTarget)}
-                        aria-expanded={openFlyout === 'pen-settings'}
-                        aria-haspopup="dialog"
-                        aria-label="Pen settings: Tip marker, Feel, Pressure, Style"
-                        title="Pen settings — Tip marker, Feel, Pressure feel & Icon style"
-                        className={groupBtnClass(openFlyout === 'pen-settings')}
-                      >
-                        <Settings2 className="h-4 w-4" />
-                        {showLabels && <span className="hidden xl:inline">Pen settings</span>}
-                      </button>
-                      {openFlyout === 'pen-settings' && (
-                        <div
-                          role="dialog"
-                          aria-label="Pen settings"
-                          className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
-                        >
-                          {renderPenSettingsContent()}
-                        </div>
-                      )}
-                    </div>
-                  )}
+        const measureKey = [
+          collapseMode,
+          settings.theme,
+          settings.interfaceDensity ?? "comfortable",
+          settings.interfaceFontSizePx ?? 14,
+          activeTool,
+          slots.length,
+          activeInkColour,
+          Math.round(activeInkWidth * 10),
+          iconStyle,
+          penOnlyMode,
+          fingerAction,
+          visiblePenCount,
+          activeMeasureCount,
+          activeAssistCount,
+          Object.values(visibleGroups).map(Number).join(""),
+        ].join("|");
 
-                  {/* 9. INPUT */}
-                  {groupId === 'input' && (
-                    <div data-tb-group="input" className="relative shrink-0">
+        return (
+          <div ref={rowARef} className="hidden w-full sm:block">
+            <OverflowBar
+              barId="draw-ribbon"
+              ariaLabel="Drawing tools"
+              items={drawBarItems}
+              measureKey={measureKey}
+              forceCompactLabels={!showLabels}
+              hysteresisPx={24}
+              gapPx={4}
+              rightCluster={
+                <div
+                  data-tb-group="right-controls"
+                  className="flex flex-none flex-nowrap items-center gap-1 pl-1 border-l border-[var(--ink-border)] bg-[var(--ink-surface-muted)]"
+                >
+                  {visibleGroups.input && (
+                    <div className="relative flex-none">
                       <button
                         type="button"
-                        onClick={(e) => toggleFlyout('input', e.currentTarget)}
-                        aria-expanded={openFlyout === 'input'}
+                        onClick={(e) => toggleFlyout("input", e.currentTarget)}
+                        aria-expanded={openFlyout === "input"}
                         aria-haspopup="menu"
                         aria-label="Touch and pen input mode"
-                        title={penOnlyMode ? 'Input: Pen only' : `Input: Finger ${fingerAction}`}
-                        className={groupBtnClass(openFlyout === 'input' || penOnlyMode)}
+                        title={penOnlyMode ? "Input: Pen only" : `Input: Finger ${fingerAction}`}
+                        className={groupBtnClass(openFlyout === "input" || penOnlyMode)}
                       >
                         {penOnlyMode ? (
-                          <PenTool className="h-4 w-4" />
+                          <PenTool className="h-4 w-4 shrink-0" />
                         ) : (
-                          <Smartphone className="h-4 w-4" />
+                          <Smartphone className="h-4 w-4 shrink-0" />
                         )}
                         {showLabels && (
                           <span className="hidden lg:inline">
-                            {penOnlyMode ? 'Pen only' : fingerAction === 'pan' ? 'Finger pans' : 'Pen + finger'}
+                            {penOnlyMode
+                              ? "Pen only"
+                              : fingerAction === "pan"
+                                ? "Finger pans"
+                                : "Pen + finger"}
                           </span>
                         )}
-                        <ChevronDown className="h-3 w-3" />
+                        <ChevronDown className="h-3 w-3 shrink-0" />
                       </button>
-                      {openFlyout === 'input' && (
+                      {openFlyout === "input" && (
                         <div
                           role="menu"
                           aria-label="Touch and pen input mode"
@@ -2956,114 +3037,53 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
                       )}
                     </div>
                   )}
-                </React.Fragment>
-              );
-            })}
-          </div>
 
-          {/* Right edge: Overflow More menu + Customise + Collapse cycle */}
-          <div data-tb-group="controls" className="flex shrink-0 items-center gap-0.5">
-            {renderedOverflowItems.length > 0 && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={(e) => toggleFlyout('more', e.currentTarget)}
-                  aria-expanded={openFlyout === 'more'}
-                  aria-haspopup="dialog"
-                  aria-label="More tools"
-                  title="More tools (Measure, Point, Assist, Pen settings)"
-                  className={groupBtnClass(openFlyout === 'more')}
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                  <span className="hidden md:inline text-[11px]">More</span>
-                </button>
-                {openFlyout === 'more' && (
-                  <div
-                    role="dialog"
-                    aria-label="More tools"
-                    className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] w-80 max-w-[calc(100vw-24px)] space-y-3 overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-2.5 shadow-2xl"
-                  >
-                    {renderedOverflowItems.includes('measure') && (
-                      <div>
-                        <div className="mb-1 px-2 text-[11px] font-semibold text-[var(--ink-text-muted)]">
-                          Measure
-                        </div>
-                        {renderMeasureItems()}
-                      </div>
-                    )}
-                    {renderedOverflowItems.includes('point') && (
-                      <div className="border-t border-[var(--ink-border)] pt-2">
-                        <div className="mb-1 px-2 text-[11px] font-semibold text-[var(--ink-text-muted)]">
-                          Point
-                        </div>
-                        {renderPointItems()}
-                      </div>
-                    )}
-                    {renderedOverflowItems.includes('assist') && (
-                      <div className="border-t border-[var(--ink-border)] pt-2">
-                        <div className="mb-1 flex items-center justify-between px-2 text-[11px] font-semibold text-[var(--ink-text-muted)]">
-                          <span>Assist</span>
-                          {activeAssistCount > 0 && <span>{activeAssistCount} on</span>}
-                        </div>
-                        {renderAssistItems()}
-                      </div>
-                    )}
-                    {renderedOverflowItems.includes('pen-settings') && (
-                      <div className="border-t border-[var(--ink-border)] pt-2">
-                        <div className="mb-1 px-2 text-[11px] font-semibold text-[var(--ink-text-muted)]">
-                          Pen settings
-                        </div>
-                        {renderPenSettingsContent()}
+                  <div className="relative flex-none">
+                    <button
+                      type="button"
+                      onClick={(e) => toggleFlyout("customise", e.currentTarget)}
+                      aria-expanded={openFlyout === "customise"}
+                      aria-haspopup="dialog"
+                      aria-label="Customise tools bar"
+                      title="Customise visible groups & Auto-collapse"
+                      className={`${groupBtnClass(openFlyout === "customise")} ink-tb-icon-only px-2`}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                    {openFlyout === "customise" && (
+                      <div
+                        role="dialog"
+                        aria-label="Customise tools bar"
+                        className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                      >
+                        {renderCustomiseContent()}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-            )}
 
-            <div className="relative">
-              <button
-                type="button"
-                onClick={(e) => toggleFlyout('customise', e.currentTarget)}
-                aria-expanded={openFlyout === 'customise'}
-                aria-haspopup="dialog"
-                aria-label="Customise tools bar"
-                title="Customise visible groups & Auto-collapse"
-                className={groupBtnClass(openFlyout === 'customise')}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              </button>
-              {openFlyout === 'customise' && (
-                <div
-                  role="dialog"
-                  aria-label="Customise tools bar"
-                  className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
-                >
-                  {renderCustomiseContent()}
+                  <button
+                    type="button"
+                    onClick={onCycleCollapseMode}
+                    aria-label={`Cycle tools bar (${isCompact ? "Hide" : "Compact"}, shortcut ${shortcuts.toggleToolsBar})`}
+                    title={
+                      isCompact
+                        ? `Hide tools bar (${shortcuts.toggleToolsBar})`
+                        : `Switch to compact single row (${shortcuts.toggleToolsBar})`
+                    }
+                    className={`${groupBtnClass(false)} ink-tb-icon-only px-2`}
+                  >
+                    {isCompact ? (
+                      <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronsDownUp className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </button>
                 </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onCycleCollapseMode}
-              aria-label={`Cycle tools bar (${isCompact ? 'Hide' : 'Compact'}, shortcut ${shortcuts.toggleToolsBar})`}
-              title={
-                isCompact
-                  ? `Hide tools bar (${shortcuts.toggleToolsBar})`
-                  : `Switch to compact single row (${shortcuts.toggleToolsBar})`
               }
-              className={groupBtnClass(false)}
-            >
-              {isCompact ? (
-                <ChevronsUpDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronsDownUp className="h-3.5 w-3.5" />
-              )}
-            </button>
+            />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Row B — contextual options ONLY in Expanded mode, never for Pen or Hand */}
       {showRowB && (

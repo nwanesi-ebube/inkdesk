@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Inkdesk desktop app icon">
+  <!-- Rounded Ink-blue tile -->
+  <rect width="1024" height="1024" rx="216" fill="#2253C8" />
+  <!-- Crisp white notebook page -->
+  <rect x="216" y="192" width="536" height="640" rx="56" fill="#FFFFFF" />
+  <!-- Signature exercise-book yellow index tab -->
+  <path d="M752 288h56c22 0 40 18 40 40v112c0 22-18 40-40 40h-56V288z" fill="#FFE14D" />
+  <!-- Ruled notebook lines -->
+  <line x1="304" y1="336" x2="664" y2="336" stroke="#D5DCE6" stroke-width="24" stroke-linecap="round" />
+  <line x1="304" y1="448" x2="620" y2="448" stroke="#D5DCE6" stroke-width="24" stroke-linecap="round" />
+  <line x1="304" y1="560" x2="536" y2="560" stroke="#D5DCE6" stroke-width="24" stroke-linecap="round" />
+  <!-- Active highlighter stroke -->
+  <line x1="304" y1="672" x2="492" y2="672" stroke="#FFE14D" stroke-width="32" stroke-linecap="round" />
+  <!-- Simple diagonal ink pen -->
+  <path d="M588 696l144-248 76 44-144 248-88 32 12-76z" fill="#17233F" />
+  <circle cx="696" cy="592" r="20" fill="#FFE14D" />
+</svg>

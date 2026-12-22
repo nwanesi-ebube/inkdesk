@@ -57,6 +57,7 @@ import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
 import { PressureTestPad } from '../ink/PressureTestPad';
 import { TrailTryPad } from '../ink/TrailTryPad';
 import { resolveEffectiveTrailMode } from '../ink/trailPolicy';
+import { LayoutCheckPanel } from '../shell/LayoutCheckPanel';
 import {
   createDefaultShortcuts,
   eventToShortcutCombo,
@@ -72,7 +73,7 @@ import {
 } from '../storage/repository';
 
 export type SettingsTab = 'appearance' | 'writing' | 'workspace' | 'shortcuts' | 'developer';
-export type DeveloperSubTab = 'ink-test' | 'layers' | 'black-spot';
+export type DeveloperSubTab = 'ink-test' | 'layers' | 'black-spot' | 'layout-check';
 
 interface SettingsModalProps {
   open: boolean;
@@ -1421,7 +1422,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'developer' && (
             <div className="space-y-4">
-              <div className="flex items-center gap-1.5 border-b border-[var(--ink-border)] pb-2">
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] pb-2">
                 <button
                   type="button"
                   onClick={() => setDevSubTab('ink-test')}
@@ -1454,6 +1455,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   Black spot finder
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDevSubTab('layout-check')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    devSubTab === 'layout-check'
+                      ? 'bg-[var(--ink-accent)] text-white'
+                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                  }`}
+                >
+                  Layout check
                 </button>
               </div>
               {devSubTab === 'ink-test' ? (
@@ -1489,8 +1501,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               ) : devSubTab === 'layers' ? (
                 <LayerInspectorPanel />
-              ) : (
+              ) : devSubTab === 'black-spot' ? (
                 <BlackSpotFinderPanel />
+              ) : (
+                <LayoutCheckPanel />
               )}
             </div>
           )}

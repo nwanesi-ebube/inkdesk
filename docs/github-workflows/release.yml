@@ -1,0 +1,161 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      build_macos:
+        description: 'Also build optional macOS installer (off by default)'
+        required: false
+        type: boolean
+        default: false
+      build_linux:
+        description: 'Also build optional Linux AppImage (off by default)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows installers
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run type check
+        run: npm run lint
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Generate desktop app icons
+        run: npm run icons
+
+      - name: Build Windows installers and attach to draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --publish always
+
+      - name: Build Windows installers (manual test run, no GitHub Release publish)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --publish never
+
+      - name: Upload Windows installers as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkdesk-windows-installers
+          if-no-files-found: warn
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+
+  build-macos:
+    name: Build macOS app (optional)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos == true
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run type check
+        run: npm run lint
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Generate desktop app icons
+        run: npm run icons
+
+      - name: Build macOS packages
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac --publish never
+
+      - name: Upload macOS packages as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkdesk-macos-packages
+          if-no-files-found: warn
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+
+  build-linux:
+    name: Build Linux AppImage (optional)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run type check
+        run: npm run lint
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Generate desktop app icons
+        run: npm run icons
+
+      - name: Build Linux AppImage
+        run: npx electron-builder --linux --publish never
+
+      - name: Upload Linux AppImage as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkdesk-linux-appimage
+          if-no-files-found: warn
+          path: |
+            release/*.AppImage

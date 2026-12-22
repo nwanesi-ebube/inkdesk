@@ -4,8 +4,21 @@ import { readBlobWithProgress } from '../storage/assetManager';
 import { db } from '../storage/db';
 import type { PdfDocument } from '../../types/inkdesk';
 
+const resolvePublicUrl = (rel: string): string => {
+  const base = import.meta.env.BASE_URL || './';
+  const joined = `${base.endsWith('/') ? base : `${base}/`}${rel.replace(/^\/+/, '')}`;
+  if (typeof window !== 'undefined') {
+    try {
+      return new URL(joined, window.location.href).href;
+    } catch {
+      return joined;
+    }
+  }
+  return joined;
+};
+
 // Configure pdfjs-dist to use our locally bundled worker (zero CDN requests)
-pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+pdfjsLib.GlobalWorkerOptions.workerSrc = resolvePublicUrl('pdfjs/pdf.worker.min.mjs');
 
 const PDF_SCALE_96_DPI = 96 / 72; // 72 pt PDF -> 96 units/inch Inkdesk page units
 
@@ -75,9 +88,9 @@ export async function openPdfDocument(
   try {
     const task = pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
-      cMapUrl: '/pdfjs/cmaps/',
+      cMapUrl: resolvePublicUrl('pdfjs/cmaps/'),
       cMapPacked: true,
-      standardFontDataUrl: '/pdfjs/standard_fonts/',
+      standardFontDataUrl: resolvePublicUrl('pdfjs/standard_fonts/'),
     });
     return await task.promise;
   } catch (err) {

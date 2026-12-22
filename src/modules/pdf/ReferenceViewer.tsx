@@ -42,6 +42,7 @@ import {
   parseExcelWorkbook,
   parseWordDocx,
 } from '../insert/documentParsers';
+import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
 import {
   formatBytes,
   isSupportedImageFile,
@@ -344,74 +345,103 @@ const ImageReferencePane: React.FC<
       }}
       className="relative flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)]"
     >
-      {showToolbar && (
-        <div
-          className={
-            peekingTools && toolsCollapsed
-              ? 'absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-3 py-1.5 text-xs shadow-lg'
-              : 'flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs'
-          }
-        >
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.2) * 100) / 100))}
-            title="Zoom out"
-            aria-label="Zoom out image"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="min-w-[44px] text-center tabular-nums font-medium">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.2) * 100) / 100))}
-            title="Zoom in"
-            aria-label="Zoom in image"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom(1)}
-            className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-          >
-            <Maximize2 className="h-3 w-3" />
-            <span>100%</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRotationDeg((r) => (r + 90) % 360)}
-            title="Rotate 90°"
-            className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-          >
-            <RotateCw className="h-3 w-3" />
-            <span>Rotate ({rotationDeg}°)</span>
-          </button>
-
-          <div className="ml-auto flex items-center gap-2">
-            {onInsertImageToCanvas && !isReadOnly && (
+      {showToolbar && (() => {
+        const imageItems: OverflowBarItem[] = [
+          {
+            id: 'image-zoom',
+            label: 'Zoom',
+            priority: 2,
+            canOverflow: true,
+            render: () => (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.2) * 100) / 100))}
+                  title="Zoom out"
+                  aria-label="Zoom out image"
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="min-w-[44px] shrink-0 text-center tabular-nums font-medium">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.2) * 100) / 100))}
+                  title="Zoom in"
+                  aria-label="Zoom in image"
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                  <span>100%</span>
+                </button>
+              </div>
+            ),
+          },
+          {
+            id: 'image-rotate',
+            label: 'Rotate',
+            priority: 1,
+            canOverflow: true,
+            render: () => (
               <button
                 type="button"
-                onClick={() => onInsertImageToCanvas(asset)}
-                className="rounded-md border border-[var(--ink-accent)]/45 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-accent)] hover:bg-[var(--ink-accent)]/10"
+                onClick={() => setRotationDeg((r) => (r + 90) % 360)}
+                title="Rotate 90°"
+                className="ink-bar-btn rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
               >
-                Insert copy onto canvas
+                <RotateCw className="h-3 w-3" />
+                <span>Rotate ({rotationDeg}°)</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => triggerBlobDownload(asset.data, fileName)}
-              className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download</span>
-            </button>
-          </div>
-        </div>
-      )}
+            ),
+          },
+        ];
+
+        return (
+          <OverflowBar
+            barId="reference-image-bar"
+            ariaLabel="Image reference tools"
+            items={imageItems}
+            moreButtonClassName="ink-bar-btn rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+            gapPx={6}
+            measureKey={`${rotationDeg}-${Math.round(zoom * 100)}-${Boolean(onInsertImageToCanvas && !isReadOnly)}`}
+            rightCluster={
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onInsertImageToCanvas && !isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => onInsertImageToCanvas(asset)}
+                    className="ink-bar-btn rounded-md border border-[var(--ink-accent)]/45 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-accent)] hover:bg-[var(--ink-accent)]/10"
+                  >
+                    <span>Insert copy onto canvas</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => triggerBlobDownload(asset.data, fileName)}
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download</span>
+                </button>
+              </div>
+            }
+            className={
+              peekingTools && toolsCollapsed
+                ? 'absolute inset-x-0 top-0 z-30 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs shadow-lg'
+                : 'shrink-0 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs'
+            }
+          />
+        );
+      })()}
 
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
         <img
@@ -602,44 +632,59 @@ const WordReferencePane: React.FC<
       className="relative flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)]"
     >
       {showToolbar && (
-        <div
+        <OverflowBar
+          barId="reference-word-bar"
+          ariaLabel="Word document reference tools"
+          moreButtonClassName="ink-bar-btn rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+          measureKey={`${asset?.size ?? 0}-${Boolean(onInsertWordText && !isReadOnly && preview.plainText.length > 0)}`}
+          items={[
+            {
+              id: 'word-meta',
+              label: 'Document info',
+              priority: 1,
+              canOverflow: true,
+              render: () => (
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                  <span className="shrink-0 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/50 dark:text-amber-100">
+                    Formatting simplified
+                  </span>
+                  <span className="shrink-0 text-[var(--ink-text-muted)]">
+                    {asset ? formatBytes(asset.size) : ''}
+                  </span>
+                </div>
+              ),
+            },
+          ]}
+          rightCluster={
+            <div className="flex shrink-0 items-center gap-2">
+              {onInsertWordText && !isReadOnly && preview.plainText.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onInsertWordText(preview.plainText, fileName)}
+                  className="ink-bar-btn rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white"
+                >
+                  <Type className="h-3.5 w-3.5" />
+                  <span>Insert text into canvas</span>
+                </button>
+              )}
+              {asset && (
+                <button
+                  type="button"
+                  onClick={() => triggerBlobDownload(asset.data, fileName)}
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download</span>
+                </button>
+              )}
+            </div>
+          }
           className={
             peekingTools && toolsCollapsed
-              ? 'absolute inset-x-0 top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-4 py-2 text-xs shadow-lg'
-              : 'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs'
+              ? 'absolute inset-x-0 top-0 z-30 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs shadow-lg'
+              : 'shrink-0 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs'
           }
-        >
-          <div className="flex items-center gap-2">
-            <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/50 dark:text-amber-100">
-              Formatting simplified
-            </span>
-            <span className="text-[var(--ink-text-muted)]">
-              {asset ? formatBytes(asset.size) : ''}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {onInsertWordText && !isReadOnly && preview.plainText.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onInsertWordText(preview.plainText, fileName)}
-                className="inline-flex items-center gap-1 rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white"
-              >
-                <Type className="h-3.5 w-3.5" />
-                <span>Insert text into canvas</span>
-              </button>
-            )}
-            {asset && (
-              <button
-                type="button"
-                onClick={() => triggerBlobDownload(asset.data, fileName)}
-                className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Download</span>
-              </button>
-            )}
-          </div>
-        </div>
+        />
       )}
 
       <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-6">
@@ -886,72 +931,79 @@ const ExcelReferencePane: React.FC<
       className="relative flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)]"
     >
       {showToolbar && (
-      <div
-        className={
-          peekingTools && toolsCollapsed
-            ? 'absolute inset-x-0 top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-4 py-2 text-xs shadow-lg'
-            : 'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs'
-        }
-      >
-        <div className="flex flex-wrap items-center gap-1">
-          {preview.sheets.map((s, idx) => (
-            <button
-              key={s.name}
-              type="button"
-              onClick={() => {
-                setSheetIdx(idx);
-                setSelAnchor({ r: 0, c: 0 });
-                setSelFocus({
-                  r: Math.min(s.rows.length - 1, 9),
-                  c: Math.min((s.rows[0]?.length ?? 1) - 1, 5),
-                });
-              }}
-              className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                idx === sheetIdx
-                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
-                  : 'border-[var(--ink-border)] bg-[var(--ink-surface-muted)] text-[var(--ink-text-muted)]'
-              }`}
-            >
-              {s.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (currentSheet.rows.length === 0) return;
-              const cols = Math.max(1, ...currentSheet.rows.map((r) => r.length));
-              setSelAnchor({ r: 0, c: 0 });
-              setSelFocus({ r: currentSheet.rows.length - 1, c: cols - 1 });
-            }}
-            className="rounded border border-[var(--ink-border)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-          >
-            Select all
-          </button>
-          {onInsertExcelCells && !isReadOnly && selectedRowsData.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onInsertExcelCells(selectedRowsData, currentSheet.name)}
-              className="inline-flex items-center gap-1 rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white"
-            >
-              <Table2 className="h-3.5 w-3.5" />
-              <span>Insert selection as table</span>
-            </button>
-          )}
-          {asset && (
-            <button
-              type="button"
-              onClick={() => triggerBlobDownload(asset.data, fileName)}
-              className="inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download</span>
-            </button>
-          )}
-        </div>
-      </div>
+        <OverflowBar
+          barId="reference-excel-bar"
+          ariaLabel="Spreadsheet reference tools"
+          moreButtonClassName="ink-bar-btn rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+          measureKey={`${preview.sheets.length}-${sheetIdx}-${selectedRowsData.length}`}
+          items={preview.sheets.map((s, idx) => ({
+            id: `sheet-${idx}`,
+            label: s.name,
+            priority: idx === sheetIdx ? 100 : preview.sheets.length - idx,
+            canOverflow: idx !== sheetIdx,
+            render: () => (
+              <button
+                type="button"
+                onClick={() => {
+                  setSheetIdx(idx);
+                  setSelAnchor({ r: 0, c: 0 });
+                  setSelFocus({
+                    r: Math.min(s.rows.length - 1, 9),
+                    c: Math.min((s.rows[0]?.length ?? 1) - 1, 5),
+                  });
+                }}
+                className={`ink-bar-btn rounded-md border px-2.5 py-1 text-xs font-medium ${
+                  idx === sheetIdx
+                    ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                    : 'border-[var(--ink-border)] bg-[var(--ink-surface-muted)] text-[var(--ink-text-muted)]'
+                }`}
+              >
+                <span>{s.name}</span>
+              </button>
+            ),
+          }))}
+          rightCluster={
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentSheet.rows.length === 0) return;
+                  const cols = Math.max(1, ...currentSheet.rows.map((r) => r.length));
+                  setSelAnchor({ r: 0, c: 0 });
+                  setSelFocus({ r: currentSheet.rows.length - 1, c: cols - 1 });
+                }}
+                className="ink-bar-btn rounded border border-[var(--ink-border)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+              >
+                <span>Select all</span>
+              </button>
+              {onInsertExcelCells && !isReadOnly && selectedRowsData.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onInsertExcelCells(selectedRowsData, currentSheet.name)}
+                  className="ink-bar-btn rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white"
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                  <span>Insert selection as table</span>
+                </button>
+              )}
+              {asset && (
+                <button
+                  type="button"
+                  onClick={() => triggerBlobDownload(asset.data, fileName)}
+                  className="ink-bar-btn rounded border border-[var(--ink-border)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download</span>
+                </button>
+              )}
+            </div>
+          }
+          className={
+            peekingTools && toolsCollapsed
+              ? 'absolute inset-x-0 top-0 z-30 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs shadow-lg'
+              : 'shrink-0 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-4 py-2 text-xs'
+          }
+        />
       )}
 
       <div className="min-h-0 flex-1 overflow-auto p-4">

@@ -232,8 +232,52 @@
     - Responsive `ResizeObserver` overflow moving groups into a **`More`** menu in exact priority order: **`Assist` → `Point` → `Measure` → `Pen settings`**.
     - Phone (`< 640px`): single row of core tool icons + Ink chip + button opening a bottom sheet for everything else.
 
+- **Add-On H — Fix Overlapping and Clipped Controls in the Draw Ribbon**:
+  - **Step 1 Root Causes Confirmed**:
+    1. Hardcoded pixel breakpoints in `src/modules/ink/DrawToolbar.tsx` (`w < 1340`, `1140`, `980`, `840`) instead of measuring actual group widths, so on wide split-view screens (~1917 px minus sidebar ≈ 1630 px) all 9 groups remained expanded at full width and overflowed the bar.
+    2. Missing `flex: 0 0 auto; min-width: max-content;` on `.ink-tb-btn` (`src/index.css`) and an unclipped left area allowed overflowing left items (`"Pen settings"`) to collide directly with the right-side `Customise` (`SlidersHorizontal`) and `Collapse` buttons, while `html, body, #root { overflow-x: hidden }` clipped `Input` and `Collapse` at the window edge.
+    3. `Input` mode lived inside the measured left area in `src/modules/ink/DrawToolbar.tsx` instead of the always-visible right cluster.
+    4. No `document.fonts.ready`, `visualViewport.resize`, or `measureKey` re-measurement and no hysteresis to prevent flicker.
+    5. Confirmed **not** the cause: zero `position: absolute` icons and zero duplicate icons rendered inside any single button in `DrawToolbar.tsx`.
+    6. Same `flex-wrap` / fixed-breakpoint issue found in the top workspace header (`src/modules/shell/InkdeskWorkspace.tsx`), split-layout bar (`src/modules/split/SplitScreenView.tsx`), and reference viewer toolbars (`src/modules/pdf/PdfDocumentViewer.tsx`, `src/modules/pdf/ReferenceViewer.tsx`), plus a leftover `backdrop-blur-xs` on the PDF peeking toolbar (`PdfDocumentViewer.tsx:1572`).
+  - **Shared Button Rules & `OverflowBar` (`src/index.css`, `src/modules/toolbar/OverflowBar.tsx`)**:
+    - Enforced `display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; flex: 0 0 auto; min-width: max-content; white-space: nowrap;` on `.ink-tb-btn` and `.ink-bar-btn`, with `> svg { flex: 0 0 auto; position: static; }` and `> span { flex: 0 0 auto; white-space: nowrap; }`; `44px` minimum touch target on `(pointer: coarse)`.
+    - Built shared `OverflowBar` splitting every bar into a left measured area (`flex: 1 1 0; min-width: 0`) and an always-visible right cluster (`flex: none`).
+    - Two-phase overflow: hides optional text labels lowest-priority first, then moves whole groups into **`More`** without ever splitting a group.
+    - Re-measures on container resize (`ResizeObserver`), `window.resize`, `visualViewport.resize` (browser zoom), `document.fonts.ready`, and `measureKey` changes (throttled via `requestAnimationFrame`), with **`24 px` hysteresis** before restoring labels or items from `More`.
+    - `Esc` closes `More` and restores focus to the `More` button; dropdown clamps to viewport (`max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto`).
+  - **App-Wide Bar Migration**:
+    - **Draw ribbon** (`src/modules/ink/DrawToolbar.tsx`): removed hardcoded breakpoints, moved **`Input`** into the always-visible right cluster (**`More`**, **`Input`**, **`Customise`**, **`Collapse`**), enforced exact overflow order (**`Assist` → `Point` → `Measure` → `Pen settings`**), single normal-flow `Settings2` icon on `"Pen settings"`, responsive `visiblePenCount` via `ResizeObserver` + `visualViewport.resize`, and rich `measureKey`.
+    - **Top menu bar** (`src/modules/shell/InkdeskWorkspace.tsx`), **Split-layout bar** (`src/modules/split/SplitScreenView.tsx`), **PDF reference bar** (`src/modules/pdf/PdfDocumentViewer.tsx`, also removed `backdrop-blur-xs` on the peeking toolbar), and **Image / Word / Excel reference bars** (`src/modules/pdf/ReferenceViewer.tsx`) all migrated to `OverflowBar`.
+  - **Diagnostic Tool (`src/modules/shell/LayoutCheckPanel.tsx`, `src/modules/settings/SettingsModal.tsx`)**:
+    - Added **`Settings > Developer > Layout check`**: scans visible bars (`[data-layout-bar]`, `<header>`, `[role="toolbar"]` outside dialogs) for overlapping controls, bar/window edge clipping, internal button icon/text overlap, multi-row wrapping, and horizontal page scroll, with viewport/DPR/fonts/theme summary, **Re-check**, and **Copy report** button.
+
+- **Add-On G — Desktop App with GitHub Releases**:
+  - **Pre-Task Fix (Restored Missing Files)**: restored `src/modules/toolbar/OverflowBar.tsx` and `src/modules/shell/LayoutCheckPanel.tsx` (deleted in another session), resolving 6 broken imports across `InkdeskWorkspace.tsx`, `DrawToolbar.tsx`, `SplitScreenView.tsx`, `PdfDocumentViewer.tsx`, `ReferenceViewer.tsx`, and `SettingsModal.tsx`.
+  - **Package & Build Setup (`package.json`, `vite.config.ts`, `electron-builder.yml`, `.gitignore`, `index.html`, `src/modules/pdf/pdfEngine.ts`, `src/modules/text/EquationModal.tsx`)**:
+    - Pinned exact versions: `electron-updater: "6.8.11"` in `dependencies`; `electron: "45.8.2"` and `electron-builder: "26.18.0"` in `devDependencies`.
+    - Set `"name": "inkdesk"`, `"productName": "Inkdesk"`, `"version": "1.0.0"`, `"main": "electron/main.cjs"`, description, placeholder `author`/`repository`, and scripts (`icons`, `desktop:dev`, `desktop:build`, `dist`, `dist:win`).
+    - Confirmed zero `GEMINI_API_KEY` or secret `define` entries in `vite.config.ts` and zero `@google/genai` imports anywhere in `src/`.
+    - Set `base: './'` in `vite.config.ts` (output remains `dist/`), switched `index.html` icon links to `./`, and resolved PDF.js and MathLive asset directories via `import.meta.env.BASE_URL`.
+    - Updated `.gitignore` to track `build/icon.svg` while ignoring `node_modules/`, `dist/`, `release/`, and `.env*` (keeping `!.env.example`).
+    - Added `electron-builder.yml` configured for Windows per-user NSIS installer (`no admin rights`, folder picker, desktop shortcut, `${productName}-Setup-${version}.${ext}`) and portable `.exe`, optional macOS/Linux targets, and draft GitHub Releases publishing.
+    - Generated `package-lock.json` via `npm install --package-lock-only --ignore-scripts` for `npm ci`.
+  - **Electron Main & Preload (`electron/main.cjs`, `electron/preload.cjs`, `scripts/desktop-dev.mjs`)**:
+    - CommonJS with no extra build step. Single-instance lock, persisted display-validated window state (`min 900×600`, desk `backgroundColor`, `ready-to-show`, `backgroundThrottling: false`).
+    - Custom secure privileged protocol `app://inkdesk` with strict path-traversal protection and extension-less SPA fallback to `index.html`.
+    - Hardened security: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, minimal `contextBridge` API (`window.inkdeskDesktop`), strict CSP with zero remote scripts and no `'unsafe-eval'` (allowing `'wasm-unsafe-eval'`, inline styles, `blob:`/`data:`, local workers), origin-locked permissions (`media`, `display-capture`, `clipboard-read`, `clipboard-sanitized-write`, `fullscreen`), blocked external navigation (`http`/`https`/`mailto` open in default browser), Save As dialogs via `will-download`, and crash/unresponsive Reload dialogs.
+    - Menu (`File`, `View` with `F11` & dev-only DevTools, `Help`) with zero conflicting accelerators; Chromium whole-page zoom locked to `1.0`.
+    - `desktopCapturer` display-media request handler connected to in-app picker with Windows `loopback` computer sound support.
+    - `electron-updater` active strictly in installed NSIS builds (not portable or dev), downloading quietly and showing *"Update ready, installs when you close the app"* without interrupting writing.
+  - **App Integration (`src/modules/desktop/desktopBridge.ts`, `DesktopCapturePickerModal.tsx`, `DesktopUpdateToast.tsx`, `src/main.tsx`, `src/modules/shell/PWAInstallButton.tsx`, `src/modules/shell/InkdeskWorkspace.tsx`)**:
+    - Strict preload-only detection (`window.inkdeskDesktop`); skips service worker registration and hides PWA install button inside Electron; wires File menu `Export backup` / `Import backup` to existing modals; renders capture source picker and quiet update notice only in Electron. Web app unchanged.
+  - **Icons, GitHub Actions & Docs (`build/icon.svg`, `scripts/make-icons.mjs`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `docs/github-workflows/`, `README.md`, `docs/RELEASING.md`, `docs/DESKTOP.md`)**:
+    - Original 1024×1024 `build/icon.svg` and zero-dependency pure-Node `scripts/make-icons.mjs` generating `build/icon.png` (1024 px) and multi-size `build/icon.ico` (16–256 px), with clear fallback instructions on failure.
+    - Added `ci.yml` and `release.yml` (tag `v*` + optional manual `build_macos`/`build_linux` inputs, `contents: write`, concurrency guard, 30-min timeout, draft GitHub Release publishing + fallback workflow artifacts), mirrored verbatim in `docs/github-workflows/`.
+    - Wrote plain-language `README.md`, step-by-step GitHub Desktop/github.com `docs/RELEASING.md`, and `docs/DESKTOP.md` documenting every CSP directive.
+
 ## Unfinished
-- None (Days 1–11 and Add-Ons A, B, C, D Parts 1–3, E, and F completed).
+- None (Days 1–11 and Add-Ons A, B, C, D Parts 1–3, E, F, H, and G completed).
 
 ## Known bugs
-- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Live Chromium/Windows GPU split-view rendering, Black spot finder on a real black rectangle (if it recurs), safe-mode auto-recovery, physical graphics-tablet pen tip alignment, installed-PWA update flow, `OS sync` delegated ink trail support, `Natural` vs `Glow` visual feel, dark-paper contrast check, and Add-On F visual widths (`1920`, `1366`, `1024`, `768`, `390`), touch hit targets, keyboard focus flow, and zero zoom/scroll shift on collapse must be verified on your device (no headless browser or GPU hardware in this build environment).
+- None reported in TypeScript strict check (`tsc --noEmit`) or production Vite build. Electron runtime, installer creation, and GitHub Actions workflows cannot be executed in this container—please verify on Windows/GitHub Actions: run the workflow, install, open a PDF, write with the tablet, record the screen, export a backup, close and reopen, and check updates. Earlier live device/browser checks from Add-Ons C–H also remain pending on your device.

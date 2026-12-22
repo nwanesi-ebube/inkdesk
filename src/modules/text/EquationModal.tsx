@@ -4,8 +4,10 @@ import { MathfieldElement } from 'mathlive';
 import { Sigma, X } from 'lucide-react';
 
 // Configure MathLive to load bundled local fonts and sounds (no CDN requests)
-MathfieldElement.fontsDirectory = '/mathlive/fonts';
-MathfieldElement.soundsDirectory = '/mathlive/sounds';
+const mathliveBase = import.meta.env.BASE_URL || './';
+const mathlivePrefix = mathliveBase.endsWith('/') ? mathliveBase : `${mathliveBase}/`;
+MathfieldElement.fontsDirectory = `${mathlivePrefix}mathlive/fonts`;
+MathfieldElement.soundsDirectory = `${mathlivePrefix}mathlive/sounds`;
 
 interface EquationModalProps {
   open: boolean;

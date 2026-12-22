@@ -62,6 +62,7 @@ import {
 } from '../contextMenu';
 import { copyTextToClipboard } from '../text/textHelpers';
 import { triggerBlobDownload, useAssetResource } from '../storage/assetManager';
+import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
 import {
   openPdfDocument,
   registerPdfDocumentRecord,
@@ -1565,166 +1566,173 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
       className="relative flex min-h-0 flex-1 flex-col bg-[var(--ink-desk)] text-[var(--ink-text)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--ink-accent)] focus-visible:outline-offset-[-2px]"
     >
       {/* Top Viewer & Annotation Toolbar (in-flow normally, absolute overlay when peeking in Focus View) */}
-      {renderAnyTopToolbar && (
-        <div
-          className={
-            toolsCollapsed && peekingTools
-              ? 'absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] bg-[var(--ink-surface)]/95 px-2 sm:px-3 py-1.5 text-xs shadow-lg backdrop-blur-xs'
-              : 'flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 py-1.5 text-xs'
-          }
-        >
-        {(showPageGroup || peekingTools) && (
-          <>
-            {/* Thumbnails toggle & Page Navigation */}
-            <button
-              type="button"
-              onClick={() => onToggleGroup?.('thumbnails')}
-              title="Toggle page thumbnails"
-              aria-pressed={thumbnailsOpen}
-              className={`ink-touch-btn inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 ${
-                thumbnailsOpen
-                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
-                  : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
-              }`}
-            >
-              <PanelLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Pages</span>
-            </button>
+      {renderAnyTopToolbar && (() => {
+        const pdfBarItems: OverflowBarItem[] = [];
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={currentPage <= 1}
-            onClick={() => jumpToPage(currentPage - 1)}
-            title="Previous page"
-            aria-label="Previous PDF page"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const parsed = parseInt(pageJumpDraft, 10);
-              if (!Number.isNaN(parsed)) jumpToPage(parsed);
-            }}
-            className="flex items-center gap-1"
-          >
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="Jump to page number"
-              value={pageJumpDraft}
-              onChange={(e) => setPageJumpDraft(e.target.value)}
-              onBlur={() => {
-                const parsed = parseInt(pageJumpDraft, 10);
-                if (!Number.isNaN(parsed)) jumpToPage(parsed);
-                else setPageJumpDraft(String(currentPage));
-              }}
-              className="w-11 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1.5 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
-            />
-            <span className="text-[var(--ink-text-muted)] tabular-nums">/ {numPages}</span>
-          </form>
-          <button
-            type="button"
-            disabled={currentPage >= numPages}
-            onClick={() => jumpToPage(currentPage + 1)}
-            title="Next page"
-            aria-label="Next PDF page"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        if (showPageGroup || peekingTools) {
+          pdfBarItems.push({
+            id: 'pages',
+            label: 'Pages',
+            priority: 4,
+            canOverflow: true,
+            hasLabel: true,
+            render: ({ compact }) => (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onToggleGroup?.('thumbnails')}
+                  title="Toggle page thumbnails"
+                  aria-pressed={thumbnailsOpen}
+                  className={`ink-bar-btn ink-touch-btn rounded-md border px-2 py-1 ${
+                    thumbnailsOpen
+                      ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                      : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+                  }`}
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                  {!compact && <span>Pages</span>}
+                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => jumpToPage(currentPage - 1)}
+                    title="Previous page"
+                    aria-label="Previous PDF page"
+                    className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = parseInt(pageJumpDraft, 10);
+                      if (!Number.isNaN(parsed)) jumpToPage(parsed);
+                    }}
+                    className="flex shrink-0 items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Jump to page number"
+                      value={pageJumpDraft}
+                      onChange={(e) => setPageJumpDraft(e.target.value)}
+                      onBlur={() => {
+                        const parsed = parseInt(pageJumpDraft, 10);
+                        if (!Number.isNaN(parsed)) jumpToPage(parsed);
+                        else setPageJumpDraft(String(currentPage));
+                      }}
+                      className="w-11 shrink-0 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1.5 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
+                    />
+                    <span className="shrink-0 whitespace-nowrap text-[var(--ink-text-muted)] tabular-nums">
+                      / {numPages}
+                    </span>
+                  </form>
+                  <button
+                    type="button"
+                    disabled={currentPage >= numPages}
+                    onClick={() => jumpToPage(currentPage + 1)}
+                    title="Next page"
+                    aria-label="Next PDF page"
+                    className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ),
+          });
 
-        <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
+          pdfBarItems.push({
+            id: 'zoom',
+            label: 'Zoom & rotate',
+            priority: 3,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            render: ({ compact, inMenu }) => (
+              <div className={`flex shrink-0 items-center gap-1 ${inMenu ? 'flex-wrap' : ''}`}>
+                <button
+                  type="button"
+                  onClick={() => applyZoom(zoom - 0.15)}
+                  title="Zoom out"
+                  aria-label="Zoom out PDF"
+                  className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const pct = parseFloat(zoomDraft);
+                    if (!Number.isNaN(pct)) applyZoom(pct / 100);
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="PDF zoom percentage"
+                    value={zoomDraft}
+                    onChange={(e) => setZoomDraft(e.target.value)}
+                    onBlur={() => {
+                      const pct = parseFloat(zoomDraft);
+                      if (!Number.isNaN(pct)) applyZoom(pct / 100);
+                      else setZoomDraft(String(Math.round(zoom * 100)));
+                    }}
+                    className="w-12 shrink-0 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
+                  />
+                </form>
+                <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-text-muted)]">%</span>
+                <button
+                  type="button"
+                  onClick={() => applyZoom(zoom + 0.15)}
+                  title="Zoom in"
+                  aria-label="Zoom in PDF"
+                  className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFitWidth}
+                  title="Refit document to current panel width"
+                  className="ink-bar-btn ink-touch-row rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <span>{compact ? 'Width' : 'Refit width'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFitPage}
+                  title="Fit whole page"
+                  className="ink-bar-btn ink-touch-row rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                  {!compact && <span>Fit page</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewerRotation((r) => (r + 270) % 360)}
+                  title="Rotate 90° left"
+                  aria-label="Rotate PDF left"
+                  className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewerRotation((r) => (r + 90) % 360)}
+                  title={`Rotate 90° right (${viewerRotation}°)`}
+                  aria-label="Rotate PDF right"
+                  className="ink-bar-btn ink-touch-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ),
+          });
+        }
 
-        {/* Zoom, Fit & Rotate */}
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => applyZoom(zoom - 0.15)}
-            title="Zoom out"
-            aria-label="Zoom out PDF"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const pct = parseFloat(zoomDraft);
-              if (!Number.isNaN(pct)) applyZoom(pct / 100);
-            }}
-          >
-            <input
-              type="text"
-              aria-label="PDF zoom percentage"
-              value={zoomDraft}
-              onChange={(e) => setZoomDraft(e.target.value)}
-              onBlur={() => {
-                const pct = parseFloat(zoomDraft);
-                if (!Number.isNaN(pct)) applyZoom(pct / 100);
-                else setZoomDraft(String(Math.round(zoom * 100)));
-              }}
-              className="w-12 rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1 py-0.5 text-center text-xs tabular-nums focus:border-[var(--ink-accent)]"
-            />
-          </form>
-          <span className="text-[11px] text-[var(--ink-text-muted)]">%</span>
-          <button
-            type="button"
-            onClick={() => applyZoom(zoom + 0.15)}
-            title="Zoom in"
-            aria-label="Zoom in PDF"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleFitWidth}
-            title="Refit document to current panel width"
-            className="ink-touch-row rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-          >
-            Refit width
-          </button>
-          <button
-            type="button"
-            onClick={handleFitPage}
-            title="Fit whole page"
-            className="ink-touch-row inline-flex items-center gap-1 rounded border border-[var(--ink-border)] px-2 py-0.5 text-[11px] font-medium hover:border-[var(--ink-accent)]"
-          >
-            <Maximize2 className="h-3 w-3" />
-            <span>Fit page</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewerRotation((r) => (r + 270) % 360)}
-            title="Rotate 90° left"
-            aria-label="Rotate PDF left"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewerRotation((r) => (r + 90) % 360)}
-            title={`Rotate 90° right (${viewerRotation}°)`}
-            aria-label="Rotate PDF right"
-            className="ink-touch-btn flex items-center justify-center rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-          </>
-        )}
-
-        {/* Annotation Tools */}
-        {(showAnnotationGroup || peekingTools) && (
-        <div className="flex flex-wrap items-center gap-1">
-          {[
+        if (showAnnotationGroup || peekingTools) {
+          const annotationToolDefs = [
             { id: 'select-text' as const, label: 'Select', icon: MousePointer2, tip: 'Select PDF text' },
             {
               id: 'highlight-text' as const,
@@ -1756,191 +1764,226 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
             { id: 'eraser' as const, label: 'Eraser', icon: Eraser, tip: 'Erase PDF annotations' },
             { id: 'sticky-note' as const, label: 'Note', icon: StickyNote, tip: 'Drop a sticky note' },
             { id: 'comment' as const, label: 'Comment', icon: MessageSquare, tip: 'Add a comment' },
-          ].map((tool) => {
-            const Icon = tool.icon;
-            const active = activeTool === tool.id;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                disabled={isReadOnly && tool.id !== 'select-text'}
-                onClick={() => handleSelectTool(tool.id)}
-                title={tool.tip}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
-                  active
-                    ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
-                    : 'border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">{tool.label}</span>
-              </button>
-            );
-          })}
+          ];
 
-          {activeTool === 'shape' && (
-            <div className="flex items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5">
-              {(
-                [
-                  { id: 'rectangle', icon: Square, label: 'Rectangle' },
-                  { id: 'ellipse', icon: Circle, label: 'Ellipse' },
-                  { id: 'line', icon: Minus, label: 'Line' },
-                  { id: 'arrow', icon: ArrowRight, label: 'Arrow' },
-                ] as const
-              ).map((sk) => {
-                const Icon = sk.icon;
-                return (
+          pdfBarItems.push({
+            id: 'annotations',
+            label: 'Annotations',
+            priority: 2,
+            canOverflow: true,
+            hasLabel: true,
+            dividerBefore: true,
+            render: ({ compact, inMenu }) => (
+              <div className={`flex shrink-0 items-center gap-1 ${inMenu ? 'flex-wrap' : ''}`}>
+                {annotationToolDefs.map((tool) => {
+                  const Icon = tool.icon;
+                  const active = activeTool === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      disabled={isReadOnly && tool.id !== 'select-text'}
+                      onClick={() => handleSelectTool(tool.id)}
+                      title={tool.tip}
+                      aria-label={tool.label}
+                      className={`ink-bar-btn rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                        active
+                          ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
+                          : 'border-[var(--ink-border)] bg-[var(--ink-surface)] hover:border-[var(--ink-accent)]'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {(!compact || inMenu) && <span>{tool.label}</span>}
+                    </button>
+                  );
+                })}
+
+                {activeTool === 'shape' && (
+                  <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5">
+                    {(
+                      [
+                        { id: 'rectangle', icon: Square, label: 'Rectangle' },
+                        { id: 'ellipse', icon: Circle, label: 'Ellipse' },
+                        { id: 'line', icon: Minus, label: 'Line' },
+                        { id: 'arrow', icon: ArrowRight, label: 'Arrow' },
+                      ] as const
+                    ).map((sk) => {
+                      const Icon = sk.icon;
+                      return (
+                        <button
+                          key={sk.id}
+                          type="button"
+                          onClick={() => setActiveShapeKind(sk.id)}
+                          title={sk.label}
+                          aria-label={sk.label}
+                          className={`ink-bar-btn rounded p-1 ${
+                            activeShapeKind === sk.id
+                              ? 'bg-[var(--ink-accent)] text-white'
+                              : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                          }`}
+                        >
+                          <Icon className="h-3 w-3" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ),
+          });
+
+          pdfBarItems.push({
+            id: 'annotation-style',
+            label: 'Ink colour & width',
+            priority: 1,
+            canOverflow: true,
+            dividerBefore: true,
+            render: ({ inMenu }) => (
+              <div className={`flex shrink-0 items-center gap-1 ${inMenu ? 'flex-wrap py-1' : 'pl-0.5'}`}>
+                {PDF_TOOL_COLOURS.map((c) => (
                   <button
-                    key={sk.id}
+                    key={c}
                     type="button"
-                    onClick={() => setActiveShapeKind(sk.id)}
-                    title={sk.label}
-                    className={`rounded p-1 ${
-                      activeShapeKind === sk.id
-                        ? 'bg-[var(--ink-accent)] text-white'
-                        : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                    onClick={() => setToolColour(c)}
+                    title={`Colour ${c}`}
+                    aria-label={`Select colour ${c}`}
+                    style={{ backgroundColor: c }}
+                    className={`h-4 w-4 shrink-0 rounded-full border ${
+                      toolColour === c
+                        ? 'scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)]'
+                        : 'border-slate-300'
                     }`}
-                  >
-                    <Icon className="h-3 w-3" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                  />
+                ))}
+                <input
+                  type="range"
+                  min={1}
+                  max={8}
+                  step={0.5}
+                  value={strokeWidth}
+                  onChange={(e) => setStrokeWidth(parseFloat(e.target.value))}
+                  title={`Stroke thickness (${strokeWidth} pt)`}
+                  aria-label="PDF annotation stroke thickness"
+                  className="ml-1 w-14 shrink-0 accent-[var(--ink-accent)]"
+                />
+              </div>
+            ),
+          });
+        }
 
-          {/* Colour swatches & stroke thickness */}
-          <div className="flex items-center gap-1 pl-1">
-            {PDF_TOOL_COLOURS.map((c) => (
+        const pdfRightCluster = (
+          <div className="flex shrink-0 items-center gap-1">
+            {selectedAnnotationIds.length > 0 && !isReadOnly && (
               <button
-                key={c}
                 type="button"
-                onClick={() => setToolColour(c)}
-                title={`Colour ${c}`}
-                aria-label={`Select colour ${c}`}
-                style={{ backgroundColor: c }}
-                className={`h-4 w-4 rounded-full border ${
-                  toolColour === c
-                    ? 'scale-110 border-[var(--ink-text)] ring-2 ring-[var(--ink-accent)]'
-                    : 'border-slate-300'
-                }`}
-              />
-            ))}
-            <input
-              type="range"
-              min={1}
-              max={8}
-              step={0.5}
-              value={strokeWidth}
-              onChange={(e) => setStrokeWidth(parseFloat(e.target.value))}
-              title={`Stroke thickness (${strokeWidth} pt)`}
-              aria-label="PDF annotation stroke thickness"
-              className="ml-1 w-14 accent-[var(--ink-accent)]"
-            />
-          </div>
-        </div>
-        )}
-
-        <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-        {/* Undo / Redo, Search, Comments, Focus Toggle & Export */}
-        <div className="ml-auto flex items-center gap-1">
-          {selectedAnnotationIds.length > 0 && !isReadOnly && (
+                onClick={() => {
+                  const set = new Set(selectedAnnotationIds);
+                  handleDeleteAnnotations(
+                    annotations.filter((a) => set.has(a.id)),
+                    'Delete selected',
+                  );
+                }}
+                title="Delete selected marks"
+                className="ink-bar-btn rounded border border-[var(--ink-danger)]/50 px-2 py-1 text-[11px] font-medium text-[var(--ink-danger)] hover:bg-red-500/10"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Delete ({selectedAnnotationIds.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isReadOnly || !canUndo}
+              onClick={handlePdfUndo}
+              title="Undo PDF annotation (Ctrl+Z)"
+              aria-label="Undo PDF annotation"
+              className="ink-bar-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={isReadOnly || !canRedo}
+              onClick={handlePdfRedo}
+              title="Redo PDF annotation (Ctrl+Y)"
+              aria-label="Redo PDF annotation"
+              className="ink-bar-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
-                const set = new Set(selectedAnnotationIds);
-                handleDeleteAnnotations(
-                  annotations.filter((a) => set.has(a.id)),
-                  'Delete selected',
-                );
+                setSearchOpen((o) => !o);
+                window.setTimeout(() => searchInputRef.current?.focus(), 20);
               }}
-              title="Delete selected marks"
-              className="inline-flex items-center gap-1 rounded border border-[var(--ink-danger)]/50 px-2 py-1 text-[11px] font-medium text-[var(--ink-danger)] hover:bg-red-500/10"
+              title="Search inside PDF (Ctrl+F)"
+              aria-label="Find in PDF"
+              aria-pressed={searchOpen}
+              className={`ink-bar-btn rounded border px-2 py-1 text-[11px] font-medium ${
+                searchOpen
+                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+              }`}
             >
-              <Trash2 className="h-3 w-3" />
-              <span>Delete ({selectedAnnotationIds.length})</span>
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Find</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            disabled={isReadOnly || !canUndo}
-            onClick={handlePdfUndo}
-            title="Undo PDF annotation (Ctrl+Z)"
-            aria-label="Undo PDF annotation"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-35"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={isReadOnly || !canRedo}
-            onClick={handlePdfRedo}
-            title="Redo PDF annotation (Ctrl+Y)"
-            aria-label="Redo PDF annotation"
-            className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)] disabled:opacity-35"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((o) => !o);
-              window.setTimeout(() => searchInputRef.current?.focus(), 20);
-            }}
-            title="Search inside PDF (Ctrl+F)"
-            aria-pressed={searchOpen}
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
-              searchOpen
-                ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
-                : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
-            }`}
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Find</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCommentsOpen((o) => !o)}
-            title="Toggle sticky notes and comments list"
-            aria-pressed={commentsOpen}
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
-              commentsOpen
-                ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
-                : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Notes ({commentsAndNotes.length})</span>
-          </button>
-
-          {onToggleToolsCollapsed && (
             <button
               type="button"
-              onClick={onToggleToolsCollapsed}
-              title={toolsCollapsed ? 'Show reference tools (Alt+R)' : 'Hide reference tools (Alt+R)'}
-              aria-label={toolsCollapsed ? 'Show reference tools' : 'Hide reference tools'}
-              className="rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+              onClick={() => setCommentsOpen((o) => !o)}
+              title="Toggle sticky notes and comments list"
+              aria-pressed={commentsOpen}
+              className={`ink-bar-btn rounded border px-2 py-1 text-[11px] font-medium ${
+                commentsOpen
+                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+              }`}
             >
-              {toolsCollapsed ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>Notes ({commentsAndNotes.length})</span>
             </button>
-          )}
+            {onToggleToolsCollapsed && (
+              <button
+                type="button"
+                onClick={onToggleToolsCollapsed}
+                title={toolsCollapsed ? 'Show reference tools (Alt+R)' : 'Hide reference tools (Alt+R)'}
+                aria-label={toolsCollapsed ? 'Show reference tools' : 'Hide reference tools'}
+                className="ink-bar-btn rounded border border-[var(--ink-border)] p-1 hover:border-[var(--ink-accent)]"
+              >
+                {toolsCollapsed ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportAnnotatedPdf()}
+              title="Export a new annotated PDF copy with pdf-lib"
+              className="ink-bar-btn rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{exporting ? 'Exporting…' : 'Export PDF'}</span>
+            </button>
+          </div>
+        );
 
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={() => void handleExportAnnotatedPdf()}
-            title="Export a new annotated PDF copy with pdf-lib"
-            className="inline-flex items-center gap-1 rounded-md bg-[var(--ink-accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{exporting ? 'Exporting…' : 'Export PDF'}</span>
-          </button>
-        </div>
-      </div>
-      )}
+        return (
+          <OverflowBar
+            barId="reference-pdf-bar"
+            ariaLabel="PDF viewer tools"
+            items={pdfBarItems}
+            rightCluster={pdfRightCluster}
+            moreButtonClassName="ink-bar-btn rounded border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--ink-accent)]"
+            showMoreLabel={true}
+            gapPx={4}
+            measureKey={`${showPageGroup}-${showAnnotationGroup}-${peekingTools}-${activeTool}-${thumbnailsOpen}-${selectedAnnotationIds.length}-${commentsAndNotes.length}-${exporting}-${numPages}-${currentPage}-${viewerRotation}`}
+            className={
+              toolsCollapsed && peekingTools
+                ? 'absolute inset-x-0 top-0 z-30 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1.5 text-xs shadow-lg sm:px-3'
+                : 'shrink-0 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1.5 text-xs sm:px-3'
+            }
+          />
+        );
+      })()}
 
       {/* Search bar (Ctrl+F) */}
       {searchOpen && (

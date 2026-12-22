@@ -265,6 +265,10 @@ import {
   extractPlainTextFromJson,
 } from '../text/tiptapExtensions';
 import { FloatingToolbar } from '../toolbar/FloatingToolbar';
+import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
+import { DesktopCapturePickerModal } from '../desktop/DesktopCapturePickerModal';
+import { DesktopUpdateToast } from '../desktop/DesktopUpdateToast';
+import { getDesktopApi } from '../desktop/desktopBridge';
 import { inkDiagnostics } from '../ink/inkDiagnostics';
 import { ClearPageDialog, ConfirmDialog, type ClearScope } from './ConfirmDialog';
 import { OfflineIndicator } from './OfflineIndicator';
@@ -480,6 +484,19 @@ export const InkdeskWorkspace: React.FC = () => {
     setBlackSpotArmed(isBlackSpotFinderArmed());
     return subscribeBlackSpotFinder(() => {
       setBlackSpotArmed(isBlackSpotFinderArmed());
+    });
+  }, []);
+
+  // Electron desktop File menu commands (Export backup / Import backup)
+  useEffect(() => {
+    const api = getDesktopApi();
+    if (!api) return;
+    return api.onMenuCommand((command) => {
+      if (command === 'export-backup') {
+        setExportModalState({ open: true, scope: 'notebook', format: 'backup' });
+      } else if (command === 'import-backup') {
+        setImportModalOpen(true);
+      }
     });
   }, []);
 
@@ -6363,12 +6380,13 @@ export const InkdeskWorkspace: React.FC = () => {
       {/* Top Bar: | name | notebook title | menus | undo redo | save status | */}
       {!teachingMode && (
       <header
-        className={`relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 ${
+        data-layout-bar="top-header"
+        className={`relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 sm:px-3 ${
           compact ? 'min-h-10 py-0.5' : 'min-h-12 py-1'
         }`}
       >
         {/* Left: Sidebar toggle + App name + Editable notebook title */}
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex flex-none min-w-0 items-center gap-1.5 sm:gap-2">
           {!settings.sidebarOpen && (
             <button
               type="button"
@@ -6438,201 +6456,297 @@ export const InkdeskWorkspace: React.FC = () => {
           )}
         </div>
 
-        {/* Center (tablet & desktop >= 640px): Working menus + Canvas / Reference Viewer switch + quick actions */}
-        <div className="hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-1.5 sm:flex xl:flex-nowrap xl:gap-2">
-          <nav aria-label="Workspace menus" className="flex flex-wrap items-center gap-0.5 xl:gap-1">
-            {menus.map((m) => {
-              const isActive = activeMenu === m.id && ribbonVisible;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveMenu(m.id);
-                    if (!ribbonVisible) setRibbonCollapseMode('expanded');
-                  }}
-                  onDoubleClick={() => {
-                    if (activeMenu === m.id) cycleRibbonCollapseMode();
-                  }}
-                  title={`${m.label} (double-click to cycle Expanded / Compact / Hidden, or ${resolvedShortcuts.toggleToolsBar})`}
-                  aria-pressed={isActive}
-                  className={`whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors lg:text-sm xl:px-2.5 ${
-                    isActive
-                      ? 'bg-[var(--ink-accent)] text-white'
-                      : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Center (tablet & desktop >= 640px): Single-row OverflowBar for menus, view switch & workspace actions */}
+        <div className="hidden min-w-0 flex-1 items-center sm:flex">
+          {(() => {
+            const topItems: OverflowBarItem[] = [
+              {
+                id: 'menus',
+                label: 'Menus',
+                priority: 10,
+                canOverflow: false,
+                render: () => (
+                  <nav aria-label="Workspace menus" className="flex shrink-0 flex-nowrap items-center gap-0.5">
+                    {menus.map((m) => {
+                      const isActive = activeMenu === m.id && ribbonVisible;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveMenu(m.id);
+                            if (!ribbonVisible) setRibbonCollapseMode('expanded');
+                          }}
+                          onDoubleClick={() => {
+                            if (activeMenu === m.id) cycleRibbonCollapseMode();
+                          }}
+                          title={`${m.label} (double-click to cycle Expanded / Compact / Hidden, or ${resolvedShortcuts.toggleToolsBar})`}
+                          aria-pressed={isActive}
+                          className={`ink-bar-btn rounded-md px-2 py-1 text-xs font-medium transition-colors lg:text-sm ${
+                            isActive
+                              ? 'bg-[var(--ink-accent)] text-white'
+                              : 'text-[var(--ink-text-muted)] hover:bg-[var(--ink-surface-muted)] hover:text-[var(--ink-text)]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                ),
+              },
+              ...(!ribbonVisible
+                ? [
+                    {
+                      id: 'active-tool-chip',
+                      label: 'Active tool',
+                      priority: 9,
+                      canOverflow: false,
+                      render: () => (
+                        <ActiveToolChip
+                          settings={settings}
+                          onUpdateSettings={updateSettings}
+                          onRecordRecentColour={handleRecordRecentColour}
+                          onSaveFavouritePen={handleSaveFavouritePen}
+                          onApplyFavouritePen={handleApplyFavouritePen}
+                          onRemoveFavouritePen={handleRemoveFavouritePen}
+                          onExpandToolbar={() => setRibbonCollapseMode('expanded')}
+                          shortcutLabel={resolvedShortcuts.toggleToolsBar}
+                        />
+                      ),
+                    } satisfies OverflowBarItem,
+                  ]
+                : []),
+              {
+                id: 'view-mode',
+                label: 'View mode',
+                priority: 8,
+                canOverflow: true,
+                dividerBefore: true,
+                render: () => (
+                  <div
+                    role="group"
+                    aria-label="Workspace view mode"
+                    className="inline-flex shrink-0 flex-nowrap items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5 text-xs"
+                  >
+                    {(
+                      [
+                        { id: 'board', label: 'Board' },
+                        { id: 'split', label: 'Split' },
+                        {
+                          id: 'reference',
+                          label:
+                            (settings.referenceTabs?.length ?? 0) > 0
+                              ? `Ref (${settings.referenceTabs?.length})`
+                              : 'Reference',
+                        },
+                      ] as const
+                    ).map((mode) => {
+                      const active = splitLayout.viewMode === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() =>
+                            updateSplitLayout({
+                              viewMode: mode.id,
+                              collapsedPane: 'none',
+                              activePane:
+                                mode.id === 'reference'
+                                  ? 'reference'
+                                  : mode.id === 'board'
+                                    ? 'board'
+                                    : splitLayout.activePane,
+                            })
+                          }
+                          aria-pressed={active}
+                          className={`ink-bar-btn rounded px-2 py-1 font-semibold transition-colors ${
+                            active
+                              ? 'bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
+                              : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ),
+              },
+              {
+                id: 'lessons',
+                label: 'Lessons',
+                priority: 5,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    onClick={() => setLessonsModalOpen(true)}
+                    title="Save or reopen combined Reference + Layout + Board lessons"
+                    aria-label={`Lessons${lessons.length > 0 ? ` (${lessons.length})` : ''}`}
+                    className={`ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                    {(!isCompactItem || inMenu) && (
+                      <span>Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}</span>
+                    )}
+                  </button>
+                ),
+              },
+              {
+                id: 'floating-tb',
+                label: 'Toolbar',
+                priority: 3,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    onClick={() => updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })}
+                    aria-pressed={floatingToolbarConfig.visible}
+                    aria-label="Show or hide floating toolbar"
+                    title="Show or hide floating toolbar (F)"
+                    className={`ink-bar-btn rounded-md border px-2 py-1 text-xs font-medium ${
+                      floatingToolbarConfig.visible
+                        ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                        : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
+                    } ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    {(!isCompactItem || inMenu) && <span>Toolbar</span>}
+                  </button>
+                ),
+              },
+              {
+                id: 'teach',
+                label: 'Teach',
+                priority: 6,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    onClick={() => void enterTeachingMode()}
+                    aria-label="Enter Teaching Mode & Full Screen"
+                    title="Enter Teaching Mode & Full Screen (Esc to exit)"
+                    className={`ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    <Presentation className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                    {(!isCompactItem || inMenu) && <span>Teach</span>}
+                  </button>
+                ),
+              },
+              ...(screenRecordingSupported
+                ? [
+                    {
+                      id: 'record',
+                      label: 'Record',
+                      priority: 2,
+                      hasLabel: true,
+                      render: ({ compact: isCompactItem, inMenu }) => (
+                        <button
+                          type="button"
+                          onClick={() => setScreenRecorderOpen((o) => !o)}
+                          aria-pressed={screenRecorderOpen}
+                          aria-label="Record screen with microphone audio"
+                          title="Record screen with microphone audio"
+                          className={`ink-bar-btn rounded-md border px-2 py-1 text-xs font-medium ${
+                            screenRecorderOpen
+                              ? 'border-[#C22F2F] bg-red-50 text-[#C22F2F] dark:bg-red-950/50 dark:text-red-200'
+                              : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
+                          } ${inMenu ? 'w-full justify-start' : ''}`}
+                        >
+                          <Video className="h-3.5 w-3.5 text-[#C22F2F]" />
+                          {(!isCompactItem || inMenu) && <span>Record</span>}
+                        </button>
+                      ),
+                    } satisfies OverflowBarItem,
+                  ]
+                : []),
+              {
+                id: 'export',
+                label: 'Export',
+                priority: 4,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
+                    aria-label="Export page, section, notebook backup, or print"
+                    title="Export page, section, notebook backup (.inkdesk), or print"
+                    className={`ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                    {(!isCompactItem || inMenu) && <span>Export</span>}
+                  </button>
+                ),
+              },
+              {
+                id: 'import',
+                label: 'Import',
+                priority: 1,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    disabled={isReadOnly}
+                    onClick={() => setImportModalOpen(true)}
+                    aria-label="Import backup or document"
+                    title="Import .inkdesk backup, PDF, image, Word, Excel, PowerPoint, audio or video"
+                    className={`ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40 ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                    {(!isCompactItem || inMenu) && <span>Import</span>}
+                  </button>
+                ),
+              },
+              {
+                id: 'settings',
+                label: 'Settings',
+                priority: 7,
+                hasLabel: true,
+                render: ({ compact: isCompactItem, inMenu }) => (
+                  <button
+                    type="button"
+                    onClick={() => setSettingsModalState({ open: true, tab: 'appearance' })}
+                    aria-label="Open Inkdesk settings and keyboard shortcuts"
+                    title="Open Inkdesk settings & keyboard shortcuts"
+                    className={`ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] ${inMenu ? 'w-full justify-start' : ''}`}
+                  >
+                    {settings.displayName?.trim() ? (
+                      <>
+                        <User className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
+                        {(!isCompactItem || inMenu) && (
+                          <span className="max-w-[96px] truncate">{settings.displayName.trim()}</span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <SettingsIcon className="h-3.5 w-3.5 text-[var(--ink-text-muted)]" />
+                        {(!isCompactItem || inMenu) && <span>Settings</span>}
+                      </>
+                    )}
+                  </button>
+                ),
+              },
+              {
+                id: 'pwa-install',
+                label: 'Install app',
+                priority: 0,
+                render: () => <PWAInstallButton variant="header" />,
+              },
+            ];
 
-          {!ribbonVisible && (
-            <ActiveToolChip
-              settings={settings}
-              onUpdateSettings={updateSettings}
-              onRecordRecentColour={handleRecordRecentColour}
-              onSaveFavouritePen={handleSaveFavouritePen}
-              onApplyFavouritePen={handleApplyFavouritePen}
-              onRemoveFavouritePen={handleRemoveFavouritePen}
-              onExpandToolbar={() => setRibbonCollapseMode('expanded')}
-              shortcutLabel={resolvedShortcuts.toggleToolsBar}
-            />
-          )}
-
-          <div
-            role="group"
-            aria-label="Workspace view mode"
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5 text-xs"
-          >
-            {(
-              [
-                { id: 'board', label: 'Board' },
-                { id: 'split', label: 'Split' },
-                {
-                  id: 'reference',
-                  label:
-                    (settings.referenceTabs?.length ?? 0) > 0
-                      ? `Ref (${settings.referenceTabs?.length})`
-                      : 'Reference',
-                },
-              ] as const
-            ).map((mode) => {
-              const active = splitLayout.viewMode === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() =>
-                    updateSplitLayout({
-                      viewMode: mode.id,
-                      collapsedPane: 'none',
-                      activePane:
-                        mode.id === 'reference'
-                          ? 'reference'
-                          : mode.id === 'board'
-                            ? 'board'
-                            : splitLayout.activePane,
-                    })
-                  }
-                  aria-pressed={active}
-                  className={`whitespace-nowrap rounded px-2 py-1 font-semibold transition-colors xl:px-2.5 ${
-                    active
-                      ? 'bg-[var(--ink-highlight)] text-[#17233F] shadow-xs'
-                      : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setLessonsModalOpen(true)}
-            title="Save or reopen combined Reference + Layout + Board lessons"
-            aria-label={`Lessons${lessons.length > 0 ? ` (${lessons.length})` : ''}`}
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
-          >
-            <BookOpen className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span className="hidden 2xl:inline">
-              Lessons{lessons.length > 0 ? ` (${lessons.length})` : ''}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => updateFloatingToolbar({ visible: !floatingToolbarConfig.visible })}
-            aria-pressed={floatingToolbarConfig.visible}
-            aria-label="Show or hide floating toolbar"
-            title="Show or hide floating toolbar (F)"
-            className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium xl:inline-flex ${
-              floatingToolbarConfig.visible
-                ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
-                : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
-            }`}
-          >
-            <Wrench className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Toolbar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void enterTeachingMode()}
-            aria-label="Enter Teaching Mode & Full Screen"
-            title="Enter Teaching Mode & Full Screen (Esc to exit)"
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
-          >
-            <Presentation className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span className="hidden 2xl:inline">Teach</span>
-          </button>
-
-          {screenRecordingSupported && (
-            <button
-              type="button"
-              onClick={() => setScreenRecorderOpen((o) => !o)}
-              aria-pressed={screenRecorderOpen}
-              aria-label="Record screen with microphone audio"
-              title="Record screen with microphone audio"
-              className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium xl:inline-flex ${
-                screenRecorderOpen
-                  ? 'border-[#C22F2F] bg-red-50 text-[#C22F2F] dark:bg-red-950/50 dark:text-red-200'
-                  : 'border-[var(--ink-border)] bg-[var(--ink-surface)] text-[var(--ink-text)] hover:border-[var(--ink-accent)]'
-              }`}
-            >
-              <Video className="h-3.5 w-3.5 text-[#C22F2F]" />
-              <span className="hidden 2xl:inline">Record</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setExportModalState({ open: true, scope: 'page', format: 'pdf' })}
-            aria-label="Export page, section, notebook backup, or print"
-            title="Export page, section, notebook backup (.inkdesk), or print"
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
-          >
-            <Download className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span className="hidden 2xl:inline">Export</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isReadOnly}
-            onClick={() => setImportModalOpen(true)}
-            aria-label="Import backup or document"
-            title="Import .inkdesk backup, PDF, image, Word, Excel, PowerPoint, audio or video"
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] disabled:opacity-40 xl:inline-flex"
-          >
-            <Upload className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-            <span className="hidden 2xl:inline">Import</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettingsModalState({ open: true, tab: 'appearance' })}
-            aria-label="Open Inkdesk settings and keyboard shortcuts"
-            title="Open Inkdesk settings & keyboard shortcuts"
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)] xl:inline-flex"
-          >
-            {settings.displayName?.trim() ? (
-              <>
-                <User className="h-3.5 w-3.5 text-[var(--ink-accent)]" />
-                <span className="hidden max-w-[96px] truncate 2xl:inline">
-                  {settings.displayName.trim()}
-                </span>
-              </>
-            ) : (
-              <>
-                <SettingsIcon className="h-3.5 w-3.5 text-[var(--ink-text-muted)]" />
-                <span className="hidden 2xl:inline">Settings</span>
-              </>
-            )}
-          </button>
-
-          <PWAInstallButton variant="header" />
+            return (
+              <OverflowBar
+                barId="top-menu-bar"
+                ariaLabel="Workspace actions"
+                role="region"
+                items={topItems}
+                measureKey={`${ribbonVisible}|${settings.theme}|${settings.interfaceDensity}|${settings.interfaceFontSizePx}|${splitLayout.viewMode}|${settings.referenceTabs?.length ?? 0}|${lessons.length}|${floatingToolbarConfig.visible}|${screenRecorderOpen}|${settings.displayName ?? ''}`}
+                gapPx={5}
+                moreButtonClassName="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-text)] hover:border-[var(--ink-accent)]"
+              />
+            );
+          })()}
         </div>
 
         {/* Right: Undo / Redo + Save status + Compact Actions menu (< xl) */}
@@ -9083,6 +9197,8 @@ export const InkdeskWorkspace: React.FC = () => {
           </button>
         </div>
       )}
+      <DesktopCapturePickerModal />
+      <DesktopUpdateToast />
       <OfflineIndicator />
     </div>
   );

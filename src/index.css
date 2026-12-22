@@ -73,14 +73,39 @@ html.ink-danger-light .bg-\[var\(--ink-danger\)\].text-white {
   }
 }
 
-/* Add-On F: 36px toolbar controls on desktop, 44px on touch devices */
+/* Add-On F & H: Strict non-shrinking, non-wrapping toolbar buttons (36px desktop, 44px touch) */
+.ink-tb-btn,
+.ink-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  flex: 0 0 auto;
+  min-width: max-content;
+  white-space: nowrap;
+}
+
 .ink-tb-btn {
   min-height: 36px;
+}
+
+.ink-tb-btn > svg,
+.ink-bar-btn > svg {
+  flex: 0 0 auto;
+  position: static;
+}
+
+.ink-tb-btn > span,
+.ink-bar-btn > span {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 @media (pointer: coarse) {
   .ink-tb-btn {
     min-height: 44px;
+  }
+  .ink-tb-btn.ink-tb-icon-only {
     min-width: 44px;
   }
 }

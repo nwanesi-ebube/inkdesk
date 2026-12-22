@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
+import { isDesktopApp } from '../desktop/desktopBridge';
 import { usePWAInstall } from './usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -23,7 +24,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showIOSGuide]);
 
-  if (isInstalled) {
+  if (isInstalled || isDesktopApp()) {
     return null;
   }
 

@@ -22,6 +22,7 @@ import {
   type ContextMenuInputSource,
   type KeyboardContextMenuDetail,
 } from '../contextMenu';
+import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
 
 interface SplitScreenViewProps {
   layout: SplitLayoutConfig;
@@ -301,7 +302,7 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ink-desk)]">
       {/* Split Layout Controls & Narrow (<900px) Reference / Board Switch */}
       {(isSplitMode || (isNarrowViewport && layout.viewMode !== 'board')) && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs">
+        <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--ink-border)] bg-[var(--ink-surface)] px-3 py-1.5 text-xs">
           {isNarrowViewport ? (
             <div className="flex w-full items-center justify-between gap-2">
               <div
@@ -354,133 +355,173 @@ export const SplitScreenView: React.FC<SplitScreenViewProps> = ({
                 Single panel (&lt;900 px)
               </span>
             </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div
-                  role="group"
-                  aria-label="Split orientation"
-                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5"
-                >
+          ) : (() => {
+            const splitItems: OverflowBarItem[] = [
+              {
+                id: 'orientation',
+                label: 'Orientation',
+                priority: 4,
+                canOverflow: false,
+                render: () => (
+                  <div
+                    role="group"
+                    aria-label="Split orientation"
+                    className="inline-flex shrink-0 flex-nowrap items-center gap-0.5 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLayoutChange({ orientation: 'horizontal', collapsedPane: 'none' })
+                      }
+                      aria-pressed={layout.orientation === 'horizontal'}
+                      title="Side by side layout"
+                      className={`ink-bar-btn rounded px-2 py-1 font-medium ${
+                        layout.orientation === 'horizontal'
+                          ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
+                          : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                      }`}
+                    >
+                      <Columns2 className="h-3.5 w-3.5" />
+                      <span>Side by side</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onLayoutChange({ orientation: 'vertical', collapsedPane: 'none' })
+                      }
+                      aria-pressed={layout.orientation === 'vertical'}
+                      title="Top and bottom stacked layout"
+                      className={`ink-bar-btn rounded px-2 py-1 font-medium ${
+                        layout.orientation === 'vertical'
+                          ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
+                          : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
+                      }`}
+                    >
+                      <Rows2 className="h-3.5 w-3.5" />
+                      <span>Top &amp; bottom</span>
+                    </button>
+                  </div>
+                ),
+              },
+              {
+                id: 'swap',
+                label: 'Swap',
+                priority: 3,
+                hasLabel: true,
+                render: ({ compact: isCompactItem }) => (
                   <button
                     type="button"
-                    onClick={() =>
-                      onLayoutChange({ orientation: 'horizontal', collapsedPane: 'none' })
-                    }
-                    aria-pressed={layout.orientation === 'horizontal'}
-                    title="Side by side layout"
-                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap ${
-                      layout.orientation === 'horizontal'
-                        ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
-                        : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
-                    }`}
+                    onClick={() => onLayoutChange({ swapped: !layout.swapped })}
+                    title="Swap Reference and Board panels"
+                    aria-label="Swap Reference and Board panels"
+                    className="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium hover:border-[var(--ink-accent)]"
                   >
-                    <Columns2 className="h-3.5 w-3.5" />
-                    <span>Side by side</span>
+                    {layout.orientation === 'horizontal' ? (
+                      <ArrowLeftRight className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5" />
+                    )}
+                    {!isCompactItem && <span>Swap</span>}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onLayoutChange({ orientation: 'vertical', collapsedPane: 'none' })
-                    }
-                    aria-pressed={layout.orientation === 'vertical'}
-                    title="Top and bottom stacked layout"
-                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium whitespace-nowrap ${
-                      layout.orientation === 'vertical'
-                        ? 'bg-[var(--ink-surface)] text-[var(--ink-accent)] shadow-xs'
-                        : 'text-[var(--ink-text-muted)] hover:text-[var(--ink-text)]'
-                    }`}
-                  >
-                    <Rows2 className="h-3.5 w-3.5" />
-                    <span>Top &amp; bottom</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onLayoutChange({ swapped: !layout.swapped })}
-                  title="Swap Reference and Board panels"
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
-                >
-                  {layout.orientation === 'horizontal' ? (
-                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                ),
+              },
+              {
+                id: 'collapse',
+                label: 'Panels',
+                priority: 2,
+                hasLabel: true,
+                dividerBefore: true,
+                render: ({ compact: isCompactItem }) =>
+                  layout.collapsedPane === 'none' ? (
+                    <div className="flex shrink-0 flex-nowrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onLayoutChange({
+                            collapsedPane: 'reference',
+                            activePane: 'board',
+                          })
+                        }
+                        title="Collapse Reference panel"
+                        aria-label="Hide reference panel"
+                        className="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium hover:border-[var(--ink-accent)]"
+                      >
+                        <PanelLeftClose className="h-3.5 w-3.5" />
+                        {!isCompactItem && <span>Hide reference</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onLayoutChange({
+                            collapsedPane: 'board',
+                            activePane: 'reference',
+                          })
+                        }
+                        title="Collapse Writing board panel"
+                        aria-label="Hide writing board panel"
+                        className="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium hover:border-[var(--ink-accent)]"
+                      >
+                        <PanelRightClose className="h-3.5 w-3.5" />
+                        {!isCompactItem && <span>Hide board</span>}
+                      </button>
+                    </div>
                   ) : (
-                    <ArrowUpDown className="h-3.5 w-3.5" />
-                  )}
-                  <span>Swap</span>
-                </button>
-
-                <span className="h-4 w-px bg-[var(--ink-border)]" aria-hidden="true" />
-
-                {layout.collapsedPane === 'none' ? (
-                  <>
                     <button
                       type="button"
-                      onClick={() =>
-                        onLayoutChange({
-                          collapsedPane: 'reference',
-                          activePane: 'board',
-                        })
-                      }
-                      title="Collapse Reference panel"
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
+                      onClick={() => onLayoutChange({ collapsedPane: 'none' })}
+                      className="ink-bar-btn rounded-md border border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 px-2.5 py-1 font-semibold text-[var(--ink-accent)]"
                     >
-                      <PanelLeftClose className="h-3.5 w-3.5" />
-                      <span>Hide reference</span>
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>
+                        Show {layout.collapsedPane === 'reference' ? 'Reference' : 'Board'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onLayoutChange({
-                          collapsedPane: 'board',
-                          activePane: 'reference',
-                        })
-                      }
-                      title="Collapse Writing board panel"
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
-                    >
-                      <PanelRightClose className="h-3.5 w-3.5" />
-                      <span>Hide board</span>
-                    </button>
-                  </>
-                ) : (
+                  ),
+              },
+              {
+                id: 'reset',
+                label: 'Restore default',
+                priority: 1,
+                hasLabel: true,
+                render: ({ compact: isCompactItem }) => (
                   <button
                     type="button"
-                    onClick={() => onLayoutChange({ collapsedPane: 'none' })}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 px-2.5 py-1 font-semibold text-[var(--ink-accent)] whitespace-nowrap"
+                    onClick={onResetLayout}
+                    title="Restore default 50/50 side-by-side layout"
+                    aria-label="Restore default layout"
+                    className="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium hover:border-[var(--ink-accent)]"
                   >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>
-                      Show {layout.collapsedPane === 'reference' ? 'Reference' : 'Board'} panel
-                    </span>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {!isCompactItem && <span>Restore default</span>}
                   </button>
-                )}
+                ),
+              },
+            ];
 
-                <button
-                  type="button"
-                  onClick={onResetLayout}
-                  title="Restore default 50/50 side-by-side layout"
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium whitespace-nowrap hover:border-[var(--ink-accent)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Restore default</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 text-[11px] text-[var(--ink-text-muted)] tabular-nums">
-                {showDesktopSplit && (
-                  <span>
-                    {firstPane === 'reference' ? 'Reference' : 'Board'} {firstPct}% ·{' '}
-                    {firstPane === 'reference' ? 'Board' : 'Reference'} {secondPct}%
-                  </span>
-                )}
-                {showDesktopSplit && <span aria-hidden="true">·</span>}
-                <span className="font-medium text-[var(--ink-text)]">
-                  Active: {layout.activePane === 'reference' ? 'Reference' : 'Writing board'}
-                </span>
-              </div>
-            </>
-          )}
+            return (
+              <OverflowBar
+                barId="split-layout-bar"
+                ariaLabel="Split layout controls"
+                items={splitItems}
+                measureKey={`${layout.orientation}|${layout.collapsedPane}|${layout.swapped}|${layout.activePane}|${firstPct}`}
+                gapPx={6}
+                moreButtonClassName="ink-bar-btn rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface)] px-2 py-1 font-medium hover:border-[var(--ink-accent)]"
+                rightCluster={
+                  <div className="flex flex-none flex-nowrap items-center gap-2 whitespace-nowrap pl-2 text-[11px] text-[var(--ink-text-muted)] tabular-nums">
+                    {showDesktopSplit && (
+                      <span className="hidden lg:inline">
+                        {firstPane === 'reference' ? 'Ref' : 'Board'} {firstPct}% ·{' '}
+                        {firstPane === 'reference' ? 'Board' : 'Ref'} {secondPct}%
+                      </span>
+                    )}
+                    <span className="font-medium text-[var(--ink-text)]">
+                      Active: {layout.activePane === 'reference' ? 'Ref' : 'Board'}
+                    </span>
+                  </div>
+                }
+              />
+            );
+          })()}
         </div>
       )}
 

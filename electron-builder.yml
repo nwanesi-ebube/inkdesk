@@ -1,0 +1,67 @@
+# Replace com.example.inkdesk with your own reverse-domain identifier (e.g. io.github.yourname.inkdesk)
+appId: com.example.inkdesk
+productName: Inkdesk
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - '!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}'
+  - '!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}'
+  - '!**/node_modules/*.d.ts'
+  - '!**/node_modules/.bin'
+
+# Windows installers: per-user NSIS setup (no admin rights) + portable .exe
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Inkdesk
+  uninstallDisplayName: Inkdesk
+  deleteAppDataOnUninstall: false
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
+
+# Optional macOS & Linux targets (only run when triggered manually in GitHub Actions)
+mac:
+  icon: build/icon.png
+  category: public.app-category.productivity
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  target:
+    - dmg
+    - zip
+
+linux:
+  icon: build/icon.png
+  category: Education
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  target:
+    - AppImage
+
+# GitHub Releases publish configuration (creates DRAFT releases for review before publishing).
+# By default owner and repo are inferred from package.json "repository".
+# To set them explicitly, uncomment and replace the two lines below:
+publish:
+  provider: github
+  releaseType: draft
+  # owner: YOUR_GITHUB_USERNAME
+  # repo: inkdesk
