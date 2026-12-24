@@ -28,6 +28,7 @@ import type {
   ReferencePageLayout,
   ReferenceTab,
   ReferenceVisibleGroups,
+  WritingFeelConfig,
 } from '../../types/inkdesk';
 import {
   isNativeEditableContextTarget,
@@ -69,6 +70,8 @@ interface ReferenceViewerProps {
   toolsCollapsed?: boolean;
   visibleGroups?: ReferenceVisibleGroups;
   pageLayout?: ReferencePageLayout;
+  writingFeel?: WritingFeelConfig;
+  performanceMode?: boolean;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onCloseOtherTabs?: (keepTabId: string) => void;
@@ -1077,6 +1080,8 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
   onToggleToolsCollapsed,
   onToggleGroup,
   onChangePageLayout,
+  writingFeel,
+  performanceMode,
 }) => {
   const { openMenu } = useContextMenu();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1466,6 +1471,8 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
           onToggleGroup={onToggleGroup}
           onChangePageLayout={onChangePageLayout}
           onRegisterUndoBridge={onRegisterUndoBridge}
+          writingFeel={writingFeel}
+          performanceMode={performanceMode}
         />
       ) : activeTab.kind === 'image' ? (
         <ImageReferencePane

@@ -27,6 +27,7 @@ import {
   Shapes,
   Sigma,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Type,
   Undo2,
@@ -101,6 +102,8 @@ interface FloatingToolbarProps {
   onNextBoardPage: () => void;
   onAddBoardPage: () => void;
   onRequestClearPage: () => void;
+  trailEnabled?: boolean;
+  onToggleTrail?: () => void;
 }
 
 type OpenPopover = 'colour' | 'width' | 'shapes' | 'zoom' | 'dock' | 'more' | null;
@@ -167,6 +170,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onNextBoardPage,
   onAddBoardPage,
   onRequestClearPage,
+  trailEnabled = false,
+  onToggleTrail,
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -845,6 +850,21 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               <Radio className="h-4 w-4 text-red-500" />
               {labelled && <span>Laser</span>}
             </button>
+
+            {/* Trail line toggle */}
+            {onToggleTrail && (
+              <button
+                type="button"
+                onClick={onToggleTrail}
+                title={`Trail line: ${trailEnabled ? 'On' : 'Off'}`}
+                aria-label={`Trail line: ${trailEnabled ? 'On' : 'Off'}`}
+                aria-pressed={trailEnabled}
+                className={toolBtnClass(trailEnabled)}
+              >
+                <Sparkles className="h-4 w-4" />
+                {labelled && <span>Trail</span>}
+              </button>
+            )}
 
             <span
               aria-hidden="true"

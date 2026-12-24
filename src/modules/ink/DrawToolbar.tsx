@@ -63,6 +63,7 @@ import {
   PRESSURE_FEEL_OPTIONS,
   SHAPE_FILL_COLOURS,
   SHAPE_TOOL_OPTIONS,
+  WRITE_FEEL_APPLY_OPTIONS,
   WRITING_FEEL_PRESETS,
 } from '../../constants/app';
 import type {
@@ -77,7 +78,6 @@ import type {
   FingerAction,
   InkPredictionLevel,
   InkSmoothingLevel,
-  InkTrailMode,
   KeyboardShortcutsMap,
   PageElement,
   PenIconStyle,
@@ -88,12 +88,15 @@ import type {
   SelectionMode,
   ShapeKind,
   TextElement,
+  WriteFeelApplyTo,
   WritingFeelConfig,
+  WritingFeelPreset,
 } from '../../types/inkdesk';
 import { OverflowBar, type OverflowBarItem } from '../toolbar/OverflowBar';
 import { PenToolIcon } from './PenIcons';
 import { PenTipMarkerPicker } from './PenTipMarkerPicker';
 import { TrailTryPad } from './TrailTryPad';
+import { formatFeelPresetLabel, mapStyleToLegacyTrailMode, resolveTrailConfig } from './trailPolicy';
 
 export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
 
@@ -116,6 +119,7 @@ type OpenFlyoutId =
   | 'measure'
   | 'point'
   | 'pen-settings'
+  | 'feel'
   | 'input'
   | 'more'
   | 'customise'
@@ -1096,15 +1100,115 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
     buttons[nextIdx].focus();
   };
 
-  const updateWritingFeel = (patch: Partial<WritingFeelConfig>) => {
-    onUpdateSettings({
-      writingFeel: {
-        ...DEFAULT_WRITING_FEEL,
-        ...(settings.writingFeel ?? {}),
-        ...patch,
-      },
-    });
+  const writeFeelApplyTo: WriteFeelApplyTo = settings.writeFeelApplyTo ?? 'board';
+  const trailCfg = resolveTrailConfig(writingFeel);
+
+  const updateWritingFeel = (patch: Partial<WritingFeelConfig>, applyToOverride?: WriteFeelApplyTo) => {
+    const target = applyToOverride ?? writeFeelApplyTo;
+    const baseBoard: WritingFeelConfig = {
+      ...DEFAULT_WRITING_FEEL,
+      ...(settings.writingFeel ?? {}),
+    };
+    const baseRef: WritingFeelConfig = {
+      ...DEFAULT_WRITING_FEEL,
+      ...(settings.referenceWritingFeel ?? {}),
+    };
+    const mergeFeel = (base: WritingFeelConfig): WritingFeelConfig => {
+      const merged: WritingFeelConfig = { ...base, ...patch };
+      const nextEnabled =
+        typeof merged.trailEnabled === 'boolean' ? merged.trailEnabled : DEFAULT_WRITING_FEEL.trailEnabled;
+      const nextStyle = merged.trailStyle ?? DEFAULT_WRITING_FEEL.trailStyle;
+      return {
+        ...merged,
+        trailEnabled: nextEnabled,
+        trailStyle: nextStyle,
+        trailMode: mapStyleToLegacyTrailMode(nextEnabled, nextStyle),
+        delegatedInkTrail: nextEnabled && nextStyle === 'os-sync',
+        prediction:
+          nextEnabled && nextStyle === 'match-ink'
+            ? patch.prediction ?? (merged.prediction === 'off' ? 'light' : merged.prediction)
+            : 'off',
+      };
+    };
+    const nextPatch: Partial<AppSettings> = {};
+    if (target === 'board' || target === 'both') {
+      nextPatch.writingFeel = mergeFeel(baseBoard);
+    }
+    if (target === 'reference' || target === 'both') {
+      nextPatch.referenceWritingFeel = mergeFeel(baseRef);
+    }
+    if (typeof patch.performanceMode === 'boolean') {
+      nextPatch.performanceMode = patch.performanceMode;
+    }
+    onUpdateSettings(nextPatch);
   };
+
+  const applyFeelPreset = (presetId: Exclude<WritingFeelPreset, 'custom' | 'fastest'>) => {
+    const cfg = WRITING_FEEL_PRESETS[presetId].config;
+    updateWritingFeel({ ...cfg });
+  };
+
+  const renderFeelMenuContent = () => (
+    <div className="w-[270px] max-w-[calc(100vw-32px)] space-y-2.5 text-xs">
+      <div className="font-semibold">Write feel</div>
+      <div className="space-y-1">
+        {(['reference', 'natural', 'fast', 'smooth'] as const).map((presetId) => {
+          const p = WRITING_FEEL_PRESETS[presetId];
+          const active = writingFeel.preset === presetId;
+          return (
+            <button
+              key={presetId}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                applyFeelPreset(presetId);
+                setOpenFlyout(null);
+              }}
+              className={`flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left ${
+                active
+                  ? 'border-[var(--ink-accent)] bg-[var(--ink-accent)]/10 text-[var(--ink-accent)]'
+                  : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
+              }`}
+            >
+              <span>
+                <span className="block font-semibold text-[var(--ink-text)]">{p.label}</span>
+                <span className="block text-[10px] text-[var(--ink-text-muted)]">{p.description}</span>
+              </span>
+              {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+            </button>
+          );
+        })}
+        {writingFeel.preset === 'custom' && (
+          <div className="rounded-lg border border-[var(--ink-accent)]/50 bg-[var(--ink-accent)]/5 px-2.5 py-1 text-[10px] font-medium text-[var(--ink-accent)]">
+            Custom — your current mix of trail, prediction &amp; smoothing
+          </div>
+        )}
+      </div>
+      <div className="space-y-1 border-t border-[var(--ink-border)] pt-2">
+        <div className="text-[10px] font-semibold text-[var(--ink-text-muted)]">Apply to</div>
+        <div className="grid grid-cols-3 gap-1">
+          {WRITE_FEEL_APPLY_OPTIONS.map((opt) => {
+            const active = writeFeelApplyTo === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdateSettings({ writeFeelApplyTo: opt.id })}
+                className={`rounded border px-1.5 py-1 text-[10px] font-medium ${
+                  active
+                    ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                    : 'border-[var(--ink-border)] bg-[var(--ink-surface)]'
+                }`}
+              >
+                {opt.id === 'board' ? 'Board' : opt.id === 'reference' ? 'Reference' : 'Both'}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
 
   const showRowA = drawingBarVisible;
   const showRowB =
@@ -1347,26 +1451,26 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
         </div>
       </div>
 
-      {/* Feel: Presets, Prediction, Smoothing & Trail */}
+      {/* Feel: Presets, Apply to, Prediction, Smoothing & Trail */}
       <div className="space-y-2 border-t border-[var(--ink-border)] pt-2">
-        <div className="font-semibold">Writing feel</div>
-        <div className="grid grid-cols-3 gap-1">
-          {(['natural', 'smooth', 'fastest'] as const).map((presetId) => {
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-semibold">Writing feel</div>
+          <span className="rounded border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-1.5 py-0.5 text-[9px] font-semibold">
+            {formatFeelPresetLabel(writingFeel.preset)}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          {(['reference', 'natural', 'fast', 'smooth'] as const).map((presetId) => {
             const p = WRITING_FEEL_PRESETS[presetId];
             const active = writingFeel.preset === presetId;
             return (
               <button
                 key={presetId}
                 type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    writingFeel: { ...p.config },
-                    performanceMode: p.config.performanceMode,
-                  })
-                }
+                onClick={() => applyFeelPreset(presetId)}
                 aria-pressed={active}
                 title={p.description}
-                className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                className={`rounded-md border px-2 py-1 text-left text-[10px] font-medium ${
                   active
                     ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
                     : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
@@ -1376,6 +1480,26 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
               </button>
             );
           })}
+        </div>
+        <div className="space-y-1">
+          <div className="text-[10px] text-[var(--ink-text-muted)]">Apply to</div>
+          <div className="grid grid-cols-3 gap-1">
+            {WRITE_FEEL_APPLY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={writeFeelApplyTo === opt.id}
+                onClick={() => onUpdateSettings({ writeFeelApplyTo: opt.id })}
+                className={`rounded border px-1.5 py-1 text-[10px] font-medium ${
+                  writeFeelApplyTo === opt.id
+                    ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                    : 'border-[var(--ink-border)] bg-[var(--ink-surface)]'
+                }`}
+              >
+                {opt.id === 'board' ? 'Board' : opt.id === 'reference' ? 'Reference' : 'Both'}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-0.5">
@@ -1415,14 +1539,17 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
           </label>
         </div>
         <TrailTryPad
-          value={writingFeel.trailMode ?? 'natural'}
+          trailEnabled={trailCfg.enabled}
+          trailStyle={trailCfg.style}
+          trailLength={trailCfg.length}
+          trailColourMode={trailCfg.colourMode}
+          trailColour={trailCfg.customColour}
           penColour={settings.defaultPenColour}
           penWidth={settings.defaultPenWidth}
           performanceMode={Boolean(settings.performanceMode || writingFeel.performanceMode)}
-          onChange={(mode: InkTrailMode) =>
+          onChange={(patch) =>
             updateWritingFeel({
-              trailMode: mode,
-              delegatedInkTrail: mode === 'os-sync',
+              ...patch,
               preset: 'custom',
             })
           }
@@ -2939,7 +3066,7 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
             dataTbGroup: "pen-settings",
             renderMenu: () => renderPenSettingsContent(),
             render: ({ compact: isCompactItem }) => (
-              <div className="relative flex shrink-0">
+              <div className="relative flex flex-nowrap items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={(e) => toggleFlyout("pen-settings", e.currentTarget)}
@@ -2952,6 +3079,48 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
                   <Settings2 className="h-4 w-4 shrink-0" />
                   {showLabels && !isCompactItem && <span>Pen settings</span>}
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateWritingFeel({
+                      trailEnabled: !trailCfg.enabled,
+                      preset: "custom",
+                    })
+                  }
+                  aria-pressed={trailCfg.enabled}
+                  aria-label={`Trail line: ${trailCfg.enabled ? "On" : "Off"}`}
+                  title={`Trail line: ${trailCfg.enabled ? "On" : "Off"}`}
+                  className={`${groupBtnClass(trailCfg.enabled)} px-2.5${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  {showLabels && !isCompactItem && <span>Trail</span>}
+                </button>
+                <div className="relative flex shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => toggleFlyout("feel", e.currentTarget)}
+                    aria-expanded={openFlyout === "feel"}
+                    aria-haspopup="dialog"
+                    aria-label={`Write feel: ${formatFeelPresetLabel(writingFeel.preset)}`}
+                    title={`Write feel: ${formatFeelPresetLabel(writingFeel.preset)}`}
+                    className={`${groupBtnClass(openFlyout === "feel")} px-2.5${!showLabels || isCompactItem ? " ink-tb-icon-only" : ""}`}
+                  >
+                    <SlidersHorizontal className="h-4 w-4 shrink-0" />
+                    {showLabels && !isCompactItem && <span>Feel</span>}
+                    {showLabels && !isCompactItem && (
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                    )}
+                  </button>
+                  {openFlyout === "feel" && (
+                    <div
+                      role="dialog"
+                      aria-label="Write feel presets"
+                      className="absolute top-full right-0 z-50 mt-1.5 max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--ink-border)] bg-[var(--ink-surface)] p-3 shadow-2xl"
+                    >
+                      {renderFeelMenuContent()}
+                    </div>
+                  )}
+                </div>
                 {openFlyout === "pen-settings" && (
                   <div
                     role="dialog"
@@ -2978,6 +3147,8 @@ export const DrawToolbar: React.FC<DrawToolbarProps> = ({
           iconStyle,
           penOnlyMode,
           fingerAction,
+          trailCfg.enabled ? "t1" : "t0",
+          writingFeel.preset,
           visiblePenCount,
           activeMeasureCount,
           activeAssistCount,

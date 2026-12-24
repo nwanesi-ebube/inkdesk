@@ -158,7 +158,17 @@ export type InkPredictionLevel = 'off' | 'light' | 'strong';
 export type InkSmoothingLevel = 'off' | 'light' | 'medium' | 'strong';
 export type InkDrawTiming = 'raf' | 'raw';
 export type InkTrailMode = 'off' | 'natural' | 'os-sync' | 'glow';
-export type WritingFeelPreset = 'natural' | 'smooth' | 'fastest' | 'custom';
+export type InkTrailStyle = 'match-ink' | 'hairline' | 'comet' | 'glow' | 'dots' | 'os-sync';
+export type InkTrailLength = 'short' | 'medium' | 'long';
+export type InkTrailColourMode = 'pen' | 'custom';
+export type WriteFeelApplyTo = 'board' | 'reference' | 'both';
+export type WritingFeelPreset =
+  | 'reference'
+  | 'natural'
+  | 'fast'
+  | 'smooth'
+  | 'custom'
+  | 'fastest';
 
 export interface WritingFeelConfig {
   preset: WritingFeelPreset;
@@ -166,6 +176,11 @@ export interface WritingFeelConfig {
   penTipMarker?: PenTipMarkerStyle;
   applyCursorToMouse: boolean;
   trailMode?: InkTrailMode;
+  trailEnabled?: boolean;
+  trailStyle?: InkTrailStyle;
+  trailLength?: InkTrailLength;
+  trailColourMode?: InkTrailColourMode;
+  trailColour?: string;
   prediction: InkPredictionLevel;
   smoothing: InkSmoothingLevel;
   desynchronized: boolean;
@@ -619,6 +634,8 @@ export interface AppSettings {
   pressureFeel?: PressureFeel;
   performanceMode?: boolean;
   writingFeel?: WritingFeelConfig;
+  referenceWritingFeel?: WritingFeelConfig;
+  writeFeelApplyTo?: WriteFeelApplyTo;
   calligraphyNibAngleDeg?: number;
   customPen?: CustomPenSettings;
   penSlots?: PenSlot[];

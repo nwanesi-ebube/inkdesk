@@ -53,6 +53,7 @@ import type {
   ReferencePageLayout,
   ReferenceTab,
   ReferenceVisibleGroups,
+  WritingFeelConfig,
 } from '../../types/inkdesk';
 import {
   isNativeEditableContextTarget,
@@ -138,6 +139,8 @@ interface PdfDocumentViewerProps {
   onToggleGroup?: (group: keyof ReferenceVisibleGroups) => void;
   onChangePageLayout?: (layout: ReferencePageLayout) => void;
   onRegisterUndoBridge?: (bridge: PdfUndoBridge | null) => void;
+  writingFeel?: WritingFeelConfig;
+  performanceMode?: boolean;
 }
 
 const PDF_TOOL_COLOURS = [
@@ -183,6 +186,8 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
   onToggleGroup,
   onChangePageLayout,
   onRegisterUndoBridge,
+  writingFeel,
+  performanceMode,
 }) => {
   const { openMenu, registerArea } = useContextMenu();
   const { asset, loading: assetLoading, missing } = useAssetResource(assetId);
@@ -2170,6 +2175,8 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
                   }}
                   onOpenPageContextMenu={handleOpenPageContextMenu}
                   registerPageElement={registerPageElement}
+                  writingFeel={writingFeel}
+                  performanceMode={performanceMode}
                 />
               );
             })}

@@ -11,6 +11,7 @@ import {
   SCHEMA_VERSION,
   UNITS_PER_MM,
 } from '../../constants/app';
+import { normalizeWritingFeel } from '../ink/trailPolicy';
 import type {
   AppSettings,
   FloatingToolbarConfig,
@@ -148,6 +149,8 @@ export function createDefaultSettings(): AppSettings {
     pressureFeel: 'medium',
     performanceMode: false,
     writingFeel: { ...DEFAULT_WRITING_FEEL },
+    referenceWritingFeel: { ...DEFAULT_WRITING_FEEL },
+    writeFeelApplyTo: 'board',
     calligraphyNibAngleDeg: 45,
     customPen: { ...DEFAULT_CUSTOM_PEN },
     penSlots: DEFAULT_PEN_SLOTS.map((slot) => ({
@@ -351,16 +354,14 @@ export const storageRepository = {
         ...createDefaultShortcuts(),
         ...(storedSettings?.shortcuts ?? {}),
       },
-      writingFeel: {
-        ...DEFAULT_WRITING_FEEL,
-        ...(storedSettings?.writingFeel ?? {}),
-        penTipMarker: storedSettings?.writingFeel?.penTipMarker ?? DEFAULT_WRITING_FEEL.penTipMarker,
-        trailMode:
-          storedSettings?.writingFeel?.trailMode ??
-          (storedSettings?.writingFeel?.prediction === 'off'
-            ? 'off'
-            : DEFAULT_WRITING_FEEL.trailMode),
-      },
+      writingFeel: normalizeWritingFeel(storedSettings?.writingFeel),
+      referenceWritingFeel: normalizeWritingFeel(storedSettings?.referenceWritingFeel),
+      writeFeelApplyTo:
+        storedSettings?.writeFeelApplyTo === 'reference' ||
+        storedSettings?.writeFeelApplyTo === 'both' ||
+        storedSettings?.writeFeelApplyTo === 'board'
+          ? storedSettings.writeFeelApplyTo
+          : 'board',
       ribbonCollapseMode:
         storedSettings?.ribbonCollapseMode ??
         (storedSettings?.ribbonVisible === false ? 'hidden' : 'expanded'),

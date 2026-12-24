@@ -20,6 +20,7 @@ import {
   PEN_WIDTH_PRESETS,
   PRESSURE_FEEL_OPTIONS,
   UNITS_PER_MM,
+  WRITE_FEEL_APPLY_OPTIONS,
   WRITING_FEEL_PRESETS,
 } from '../../constants/app';
 import type {
@@ -47,6 +48,7 @@ import type {
   InkSmoothingLevel,
   ToolbarStyle,
   WorkspaceDefaultsConfig,
+  WriteFeelApplyTo,
   WritingFeelConfig,
   WritingFeelPreset,
 } from '../../types/inkdesk';
@@ -56,7 +58,11 @@ import { InkDiagnosticsPad } from '../ink/InkDiagnosticsPad';
 import { PenTipMarkerPicker } from '../ink/PenTipMarkerPicker';
 import { PressureTestPad } from '../ink/PressureTestPad';
 import { TrailTryPad } from '../ink/TrailTryPad';
-import { resolveEffectiveTrailMode } from '../ink/trailPolicy';
+import {
+  formatFeelPresetLabel,
+  mapStyleToLegacyTrailMode,
+  resolveTrailConfig,
+} from '../ink/trailPolicy';
 import { LayoutCheckPanel } from '../shell/LayoutCheckPanel';
 import {
   createDefaultShortcuts,
@@ -651,55 +657,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </section>
 
               {(() => {
+                const writeFeelApplyTo: WriteFeelApplyTo = settings.writeFeelApplyTo ?? 'board';
                 const feel: WritingFeelConfig = {
                   ...DEFAULT_WRITING_FEEL,
                   ...(settings.writingFeel ?? {}),
                 };
-                const applyFeelPatch = (patch: Partial<WritingFeelConfig>) => {
-                  const next: WritingFeelConfig = { ...feel, ...patch, preset: 'custom' };
-                  onUpdateSettings({
-                    writingFeel: next,
-                    ...(typeof patch.performanceMode === 'boolean'
-                      ? { performanceMode: patch.performanceMode }
-                      : {}),
-                  });
+                const refFeel: WritingFeelConfig = {
+                  ...DEFAULT_WRITING_FEEL,
+                  ...(settings.referenceWritingFeel ?? {}),
                 };
-                const applyPreset = (preset: Exclude<WritingFeelPreset, 'custom'>) => {
+                const trailCfg = resolveTrailConfig(feel);
+                const commitFeel = (nextFeel: WritingFeelConfig, forceTarget?: WriteFeelApplyTo) => {
+                  const target = forceTarget ?? writeFeelApplyTo;
+                  const nextPatch: Partial<AppSettings> = {};
+                  if (target === 'board' || target === 'both') {
+                    nextPatch.writingFeel = nextFeel;
+                  }
+                  if (target === 'reference' || target === 'both') {
+                    nextPatch.referenceWritingFeel = { ...refFeel, ...nextFeel };
+                  }
+                  nextPatch.performanceMode = nextFeel.performanceMode;
+                  onUpdateSettings(nextPatch);
+                };
+                const applyFeelPatch = (patch: Partial<WritingFeelConfig>) => {
+                  const merged: WritingFeelConfig = { ...feel, ...patch, preset: 'custom' };
+                  const nextEnabled =
+                    typeof merged.trailEnabled === 'boolean'
+                      ? merged.trailEnabled
+                      : DEFAULT_WRITING_FEEL.trailEnabled;
+                  const nextStyle = merged.trailStyle ?? DEFAULT_WRITING_FEEL.trailStyle;
+                  const next: WritingFeelConfig = {
+                    ...merged,
+                    trailEnabled: nextEnabled,
+                    trailStyle: nextStyle,
+                    trailMode: mapStyleToLegacyTrailMode(nextEnabled, nextStyle),
+                    delegatedInkTrail: nextEnabled && nextStyle === 'os-sync',
+                    prediction:
+                      nextEnabled && nextStyle === 'match-ink'
+                        ? patch.prediction ?? (merged.prediction === 'off' ? 'light' : merged.prediction)
+                        : 'off',
+                  };
+                  commitFeel(next);
+                };
+                const applyPreset = (preset: Exclude<WritingFeelPreset, 'custom' | 'fastest'>) => {
                   const p = WRITING_FEEL_PRESETS[preset].config;
-                  onUpdateSettings({
-                    writingFeel: { ...p },
-                    performanceMode: p.performanceMode,
-                  });
+                  commitFeel({ ...p });
                 };
                 return (
                   <section className="space-y-3 border-t border-[var(--ink-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-semibold">Feel (Responsiveness &amp; Cursor)</h3>
+                        <h3 className="text-sm font-semibold">Feel (Responsiveness &amp; Trail)</h3>
                         <p className="text-[11px] text-[var(--ink-text-muted)]">
-                          Tunes cursor sync, ink trail, smoothing, and prediction instantly without changing saved ink.
+                          Choose Same as reference panel (default), Natural, Fast, Smooth, or Custom without changing saved ink.
                         </p>
                       </div>
-                      <span className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
-                        {feel.preset}
+                      <span className="rounded-md border border-[var(--ink-border)] bg-[var(--ink-surface-muted)] px-2 py-0.5 text-[10px] font-semibold">
+                        {formatFeelPresetLabel(feel.preset)}
                       </span>
                     </div>
 
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      {(['natural', 'smooth', 'fastest'] as const).map((presetKey) => {
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {(['reference', 'natural', 'fast', 'smooth'] as const).map((presetKey) => {
                         const active = feel.preset === presetKey;
-                        const label =
-                          presetKey === 'natural'
-                            ? 'Natural'
-                            : presetKey === 'smooth'
-                              ? 'Smooth'
-                              : 'Fastest';
-                        const desc =
-                          presetKey === 'natural'
-                            ? 'Balanced pen-tip cursor, light smoothing & prediction.'
-                            : presetKey === 'smooth'
-                              ? 'Silky handwriting curves with medium smoothing.'
-                              : 'Lowest software delay with minimal filtering.';
+                        const preset = WRITING_FEEL_PRESETS[presetKey];
                         return (
                           <button
                             key={presetKey}
@@ -712,11 +733,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 : 'border-[var(--ink-border)] hover:border-[var(--ink-accent)]'
                             }`}
                           >
-                            <div className="font-semibold">{label}</div>
-                            <div className="text-[11px] text-[var(--ink-text-muted)]">{desc}</div>
+                            <div className="font-semibold text-[var(--ink-text)]">{preset.label}</div>
+                            <div className="text-[11px] text-[var(--ink-text-muted)]">{preset.description}</div>
                           </button>
                         );
                       })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-muted)]/35 px-3 py-2">
+                      <div>
+                        <div className="text-xs font-semibold">Apply feel changes to</div>
+                        <div className="text-[10px] text-[var(--ink-text-muted)]">
+                          Each panel remembers its own choice across restarts.
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {WRITE_FEEL_APPLY_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={writeFeelApplyTo === opt.id}
+                            onClick={() => onUpdateSettings({ writeFeelApplyTo: opt.id })}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                              writeFeelApplyTo === opt.id
+                                ? 'border-[var(--ink-accent)] bg-[var(--ink-highlight)] text-[#17233F]'
+                                : 'border-[var(--ink-border)] bg-[var(--ink-surface)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="space-y-2 rounded-lg border border-[var(--ink-border)] bg-[var(--ink-surface-muted)]/35 p-3">
@@ -727,7 +774,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </p>
                       </div>
                       <PenTipMarkerPicker
-                        value={feel.penTipMarker ?? 'dot-in-ring'}
+                        value={feel.penTipMarker ?? 'system'}
                         penColour={settings.defaultPenColour}
                         penWidth={settings.defaultPenWidth}
                         onChange={(style) =>
@@ -745,17 +792,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     <TrailTryPad
-                      value={resolveEffectiveTrailMode(feel)}
+                      trailEnabled={trailCfg.enabled}
+                      trailStyle={trailCfg.style}
+                      trailLength={trailCfg.length}
+                      trailColourMode={trailCfg.colourMode}
+                      trailColour={trailCfg.customColour}
                       penColour={settings.defaultPenColour}
                       penWidth={settings.defaultPenWidth}
                       performanceMode={Boolean(feel.performanceMode || settings.performanceMode)}
-                      onChange={(mode) =>
-                        applyFeelPatch({
-                          trailMode: mode,
-                          prediction: mode === 'natural' ? 'light' : 'off',
-                          delegatedInkTrail: mode === 'os-sync',
-                        })
-                      }
+                      onChange={(patch) => applyFeelPatch(patch)}
                     />
 
                     <div className="grid gap-3 sm:grid-cols-2">

@@ -69,13 +69,18 @@ import { PaperBackground } from './PaperBackground';
 import { OneEuroFilter2D, applyPressureFeelCurve } from '../ink/oneEuroFilter';
 import { StrokePointBuffer } from '../ink/strokeBuffer';
 import {
-  GLOW_TRAIL_FADE_MS,
-  MAX_NATURAL_PREDICTION_MS,
-  MAX_PREDICTED_SCREEN_DIST_PX,
   getCurrentPressureDiameterPx,
   getLighterGlowColour,
-  getTrailEligibility,
+  getTrailCometMaxCount,
+  getTrailDotMaxCount,
+  getTrailFadeDurationMs,
+  getTrailHairlineLengthPx,
+  getTrailPredictionLimits,
+  getTrailStyleEligibility,
+  isVisualOnlyTrailStyle,
   resolveEffectiveTrailMode,
+  resolveTrailColour,
+  resolveTrailConfig,
   type GlowTrailPoint,
 } from '../ink/trailPolicy';
 import {
@@ -616,6 +621,24 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const onBlur = () => {
       spacePressedRef.current = false;
       setSpacePressed(false);
+      predictedPointsRef.current = [];
+      glowTrailRef.current = [];
+      if (glowFadeRafRef.current !== null) {
+        cancelAnimationFrame(glowFadeRafRef.current);
+        glowFadeRafRef.current = null;
+      }
+      hoverPointRef.current = null;
+      lastLiveDirtyRectRef.current = null;
+      const live = liveCanvasRef.current;
+      if (live) {
+        const lctx = live.getContext('2d', { alpha: true });
+        if (lctx) {
+          lctx.save();
+          lctx.setTransform(1, 0, 0, 1, 0, 0);
+          lctx.clearRect(0, 0, live.width, live.height);
+          lctx.restore();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -842,14 +865,30 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   }, [effectiveTrailMode, writingFeel.desynchronized]);
 
-  // Clear transient glow trail when switching modes or enabling Performance mode
+  // Clear transient visual trail & live canvas whenever trail settings, tool, page, or Performance mode change
   useEffect(() => {
-    if (effectiveTrailMode !== 'glow' || effectivePerfMode) {
+    const cfg = resolveTrailConfig(writingFeel);
+    const keepVisual = cfg.enabled && isVisualOnlyTrailStyle(cfg.style) && !effectivePerfMode;
+    if (!keepVisual) {
       glowTrailRef.current = [];
       if (glowFadeRafRef.current !== null) {
         cancelAnimationFrame(glowFadeRafRef.current);
         glowFadeRafRef.current = null;
       }
+    }
+    if (!cfg.enabled || cfg.style !== 'match-ink') {
+      predictedPointsRef.current = [];
+    }
+    const live = liveCanvasRef.current;
+    if (live && gestureModeRef.current === 'none') {
+      const lctx = live.getContext('2d', { alpha: true });
+      if (lctx) {
+        lctx.save();
+        lctx.setTransform(1, 0, 0, 1, 0, 0);
+        lctx.clearRect(0, 0, live.width, live.height);
+        lctx.restore();
+      }
+      lastLiveDirtyRectRef.current = null;
     }
     return () => {
       if (glowFadeRafRef.current !== null) {
@@ -857,7 +896,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         glowFadeRafRef.current = null;
       }
     };
-  }, [effectivePerfMode, effectiveTrailMode]);
+  }, [
+    effectivePerfMode,
+    effectiveTrailMode,
+    writingFeel,
+    activeTool,
+    page.id,
+  ]);
 
   // Pre-warm ink patterns and perfect-freehand at startup so first stroke has zero delay
   useEffect(() => {
@@ -1174,7 +1219,26 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   // Recover cleanly from browser tab visibility changes & canvas context loss/restore
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        predictedPointsRef.current = [];
+        glowTrailRef.current = [];
+        if (glowFadeRafRef.current !== null) {
+          cancelAnimationFrame(glowFadeRafRef.current);
+          glowFadeRafRef.current = null;
+        }
+        hoverPointRef.current = null;
+        lastLiveDirtyRectRef.current = null;
+        const live = liveCanvasRef.current;
+        if (live) {
+          const lctx = live.getContext('2d', { alpha: true });
+          if (lctx) {
+            lctx.save();
+            lctx.setTransform(1, 0, 0, 1, 0, 0);
+            lctx.clearRect(0, 0, live.width, live.height);
+            lctx.restore();
+          }
+        }
+      } else {
         redrawStaticImmediate();
       }
     };
@@ -1564,9 +1628,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const inputType = activeInputTypeRef.current;
       const isHl = tool === 'highlighter';
       const canIncremental = isIncrementalSegmentTool(tool, inputType);
-      const trailMode = resolveEffectiveTrailMode(feel);
-      const trailCheck = getTrailEligibility(
-        trailMode,
+      const trailCfg = resolveTrailConfig(feel);
+      const trailCol = resolveTrailColour(feel, isHl ? highlighterColour : penColour);
+      const trailFadeMs = getTrailFadeDurationMs(trailCfg.length);
+      const isReferenceFeel = feel.preset === 'reference';
+      const trailCheck = getTrailStyleEligibility(
+        trailCfg.enabled && !isReferenceFeel,
+        trailCfg.style,
         tool,
         isHl ? highlighterOpacity : penOpacity,
         inputType,
@@ -1575,20 +1643,34 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         customPen,
       );
       const predicted =
-        trailMode === 'natural' && trailCheck.allowed ? predictedPointsRef.current : [];
+        trailCfg.enabled &&
+        !isReferenceFeel &&
+        trailCfg.style === 'match-ink' &&
+        trailCheck.allowed
+          ? predictedPointsRef.current
+          : [];
       const nowGlowMs = performance.now();
-      if (trailMode === 'glow' && trailCheck.allowed && glowTrailRef.current.length > 0) {
+      const wantsVisualTrail =
+        trailCfg.enabled &&
+        !isReferenceFeel &&
+        isVisualOnlyTrailStyle(trailCfg.style) &&
+        trailCheck.allowed;
+      if (wantsVisualTrail && glowTrailRef.current.length > 0) {
         glowTrailRef.current = glowTrailRef.current.filter(
-          (gp) => nowGlowMs - gp.time < GLOW_TRAIL_FADE_MS,
+          (gp) => nowGlowMs - gp.time < trailFadeMs,
         );
-      } else if (trailMode !== 'glow' || !trailCheck.allowed) {
+      } else if (!wantsVisualTrail) {
         glowTrailRef.current = [];
       }
-      const hasGlow = glowTrailRef.current.length > 1;
+      const hasGlow = wantsVisualTrail && glowTrailRef.current.length > 1;
       const rawPt = latestRawPointRef.current;
       const lastBufX = buf.count > 0 ? buf.x[buf.count - 1] : 0;
       const lastBufY = buf.count > 0 ? buf.y[buf.count - 1] : 0;
+      // Only bridge smoothed buffer to raw hardware tip when trail is explicitly enabled and not in Reference feel mode.
+      // When Trail is Off or in "Same as reference panel", never draw anything past the newest real sample.
       const needRawBridge =
+        !isReferenceFeel &&
+        trailCfg.enabled &&
         rawPt !== null &&
         buf.count > 0 &&
         Math.hypot(rawPt.x - lastBufX, rawPt.y - lastBufY) * zoom > 0.35;
@@ -1625,7 +1707,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         lastDrawnBufferIdxRef.current = buf.count;
         lastDrawHadIncrementalBaseRef.current = true;
       } else {
-        // Compute tight dirty rect covering active sliding window + raw tip + predicted tail + glow + pen tip marker
+        // Compute tight dirty rect covering active sliding window + raw tip + predicted tail + visual trail + pen tip marker
         const WINDOW = canIncremental ? Math.min(buf.count, 48) : Math.min(buf.count, 32);
         const startIdx = Math.max(0, buf.count - WINDOW);
         let nextDirty: DirtyRectPx | null = null;
@@ -1665,7 +1747,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               if (gp.y > maxY) maxY = gp.y;
             }
           }
-          const extraPad = hasGlow ? 36 : 28;
+          const extraPad =
+            trailCfg.style === 'hairline' && wantsVisualTrail
+              ? getTrailHairlineLengthPx(trailCfg.length) + 28
+              : hasGlow
+                ? 42
+                : 28;
           const padPx = Math.ceil(((isHl ? highlighterWidth : penWidth) * zoom + extraPad) * dpr);
           const dx = (minX * zoom - vr.left) * dpr - padPx;
           const dy = (minY * zoom - vr.top) * dpr - padPx;
@@ -1685,32 +1772,83 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         }
         ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
 
-        // Draw transient fading Glow ribbon underneath the active ink (visual only, never saved, off in Performance mode)
+        // Draw transient visual-only trails (never saved, off in Performance mode)
         if (hasGlow) {
-          const glowCol = getLighterGlowColour(penColour);
           const gPts = glowTrailRef.current;
           ctx.save();
-          ctx.strokeStyle = glowCol;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          for (let i = 1; i < gPts.length; i += 1) {
-            const p0 = gPts[i - 1];
-            const p1 = gPts[i];
-            const age = nowGlowMs - p1.time;
-            if (age >= GLOW_TRAIL_FADE_MS) continue;
-            const life = Math.max(0, 1 - age / GLOW_TRAIL_FADE_MS);
-            ctx.globalAlpha = life * life * 0.36;
-            ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
-            ctx.beginPath();
-            ctx.moveTo(p0.x, p0.y);
-            ctx.lineTo(p1.x, p1.y);
-            ctx.stroke();
+          if (trailCfg.style === 'glow') {
+            ctx.strokeStyle = getLighterGlowColour(trailCol);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 1; i < gPts.length; i += 1) {
+              const p0 = gPts[i - 1];
+              const p1 = gPts[i];
+              const age = nowGlowMs - p1.time;
+              if (age >= trailFadeMs) continue;
+              const life = Math.max(0, 1 - age / trailFadeMs);
+              ctx.globalAlpha = life * life * 0.36;
+              ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
+              ctx.beginPath();
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.stroke();
+            }
+          } else if (trailCfg.style === 'comet') {
+            ctx.strokeStyle = trailCol;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 1; i < gPts.length; i += 1) {
+              const p0 = gPts[i - 1];
+              const p1 = gPts[i];
+              const age = nowGlowMs - p1.time;
+              if (age >= trailFadeMs) continue;
+              const life = Math.max(0, 1 - age / trailFadeMs);
+              const tPos = i / Math.max(1, gPts.length - 1);
+              ctx.globalAlpha = life * tPos * 0.65;
+              ctx.lineWidth = Math.max(0.6, p1.width * (0.2 + 0.9 * tPos * life));
+              ctx.beginPath();
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.stroke();
+            }
+          } else if (trailCfg.style === 'dots') {
+            ctx.fillStyle = trailCol;
+            const maxDots = getTrailDotMaxCount(trailCfg.length);
+            const startDot = Math.max(0, gPts.length - maxDots);
+            for (let i = startDot; i < gPts.length; i += 1) {
+              const gp = gPts[i];
+              const age = nowGlowMs - gp.time;
+              if (age >= trailFadeMs) continue;
+              const life = Math.max(0, 1 - age / trailFadeMs);
+              ctx.globalAlpha = life * 0.65;
+              const radius = Math.max(1.1, gp.width * 0.48 * life);
+              ctx.beginPath();
+              ctx.arc(gp.x, gp.y, radius, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else if (trailCfg.style === 'hairline' && gPts.length >= 2) {
+            const p0 = gPts[Math.max(0, gPts.length - 3)];
+            const p1 = gPts[gPts.length - 1];
+            const vx = p1.x - p0.x;
+            const vy = p1.y - p0.y;
+            const vlen = Math.hypot(vx, vy);
+            if (vlen > 0.5) {
+              const leadPx = getTrailHairlineLengthPx(trailCfg.length) / zoom;
+              ctx.strokeStyle = trailCol;
+              ctx.globalAlpha = 0.5;
+              ctx.lineWidth = Math.max(0.8, 1 / zoom);
+              ctx.lineCap = 'round';
+              ctx.beginPath();
+              ctx.moveTo(p1.x, p1.y);
+              ctx.lineTo(p1.x + (vx / vlen) * leadPx, p1.y + (vy / vlen) * leadPx);
+              ctx.stroke();
+            }
           }
           ctx.restore();
         }
 
         if (buf.count > 0) {
-          // Single continuous stroke call: append raw bridge + Natural predicted points right inside
+          // Single continuous stroke call: append optional raw bridge + Match-ink predicted points right inside
           // renderSingleStroke so colour, width, opacity, style, and end shape match identically with zero seam.
           const windowPts = buf.materializeRange(startIdx, buf.count);
           const lastReal = windowPts[windowPts.length - 1];
@@ -1750,7 +1888,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               width: isHl ? highlighterWidth : penWidth,
               opacity: isHl ? highlighterOpacity : penOpacity,
               points: windowPts,
-              smoothing: penSmoothing,
+              smoothing: isReferenceFeel ? 0 : penSmoothing,
               pressureSensitivity: penPressureSensitivity,
               inputType,
               nibAngleDeg: calligraphyNibAngleDeg,
@@ -1781,13 +1919,20 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         inkDiagnostics.recordInkBehindPen(behindPx);
       }
 
-      // Update OS delegated ink trail strictly when Trail mode is "OS sync" and pen is opaque & uniform width
+      // Update OS delegated ink trail strictly when Trail is ON + style is "OS sync" and pen is opaque & uniform width
       const presenter = delegatedInkPresenterRef.current;
       const lastEvt = lastTrustedDrawEventRef.current;
-      if (trailMode === 'os-sync' && trailCheck.allowed && presenter && lastEvt) {
+      if (
+        trailCfg.enabled &&
+        !isReferenceFeel &&
+        trailCfg.style === 'os-sync' &&
+        trailCheck.allowed &&
+        presenter &&
+        lastEvt
+      ) {
         try {
           presenter.updateInkTrailStartPoint(lastEvt, {
-            color: penColour,
+            color: trailCol,
             diameter: getCurrentPressureDiameterPx(
               penWidth,
               tool,
@@ -1812,61 +1957,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
 
     ctx.save();
-    clearRectClamped(lastLiveDirtyRectRef.current);
+    // Always clear the FULL live overlay when idle so no stale pixels or stray lines can ever persist.
+    clearRectClamped(null);
     lastLiveDirtyRectRef.current = null;
     ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, -vr.left * dpr, -vr.top * dpr);
 
-    // Draw fading Glow tail briefly after pen lifts (stops cleanly once > 300 ms old)
-    if (
-      gestureModeRef.current === 'none' &&
-      !effectivePerfMode &&
-      resolveEffectiveTrailMode(feel) === 'glow' &&
-      glowTrailRef.current.length > 1
-    ) {
-      const nowIdleMs = performance.now();
-      const remaining = glowTrailRef.current.filter(
-        (gp) => nowIdleMs - gp.time < GLOW_TRAIL_FADE_MS,
-      );
-      glowTrailRef.current = remaining;
-      if (remaining.length > 1) {
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        ctx.save();
-        ctx.strokeStyle = getLighterGlowColour(penColour);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (let i = 1; i < remaining.length; i += 1) {
-          const p0 = remaining[i - 1];
-          const p1 = remaining[i];
-          const life = Math.max(0, 1 - (nowIdleMs - p1.time) / GLOW_TRAIL_FADE_MS);
-          ctx.globalAlpha = life * life * 0.36;
-          ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
-          ctx.stroke();
-          if (p0.x < minX) minX = p0.x;
-          if (p0.y < minY) minY = p0.y;
-          if (p1.x > maxX) maxX = p1.x;
-          if (p1.y > maxY) maxY = p1.y;
-        }
-        ctx.restore();
-        const padPx = Math.ceil((penWidth * zoom + 36) * dpr);
-        lastLiveDirtyRectRef.current = {
-          x: (minX * zoom - vr.left) * dpr - padPx,
-          y: (minY * zoom - vr.top) * dpr - padPx,
-          w: Math.max(1, (maxX - minX) * zoom * dpr + padPx * 2),
-          h: Math.max(1, (maxY - minY) * zoom * dpr + padPx * 2),
-        };
-        if (glowFadeRafRef.current === null) {
-          glowFadeRafRef.current = requestAnimationFrame(() => {
-            glowFadeRafRef.current = null;
-            drawLiveImmediate();
-          });
-        }
-      }
+    // Every visual trail clears cleanly on pen-up (per Add-On I safety rule).
+    glowTrailRef.current = [];
+    if (glowFadeRafRef.current !== null) {
+      cancelAnimationFrame(glowFadeRafRef.current);
+      glowFadeRafRef.current = null;
     }
 
     // Draw hover pen tip marker when idle over page
@@ -2934,7 +3034,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
 
     const useFilter =
-      feel.smoothing !== 'off' && nextTool !== 'fineliner' && rulerEdgeLockRef.current === null;
+      feel.preset !== 'reference' &&
+      feel.smoothing !== 'off' &&
+      nextTool !== 'fineliner' &&
+      rulerEdgeLockRef.current === null;
     filter.filter(px, py, nowPerf, useFilter);
     buf.push(filter.outX, filter.outY, pPress, pTiltX, pTiltY, pTwist, nowPerf);
     latestRawPointRef.current = { x: px, y: py };
@@ -3289,7 +3392,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const tool = activeStrokeToolRef.current;
       const feel = writingFeelRef.current;
       const useFilter =
-        feel.smoothing !== 'off' && tool !== 'fineliner' && rulerEdgeLockRef.current === null;
+        feel.preset !== 'reference' &&
+        feel.smoothing !== 'off' &&
+        tool !== 'fineliner' &&
+        rulerEdgeLockRef.current === null;
       const isPenInput = nativeEvt.pointerType === 'pen';
       const nowPerf = performance.now();
 
@@ -3346,10 +3452,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         lastSamplePressureRef.current = buf.pressure[buf.count - 1];
       }
 
-      const activeTrailMode = resolveEffectiveTrailMode(feel);
+      const trailCfg = resolveTrailConfig(feel);
+      const isReferenceFeel = feel.preset === 'reference';
       const activeToolNow = activeStrokeToolRef.current;
-      const activeTrailCheck = getTrailEligibility(
-        activeTrailMode,
+      const activeTrailCheck = getTrailStyleEligibility(
+        trailCfg.enabled && !isReferenceFeel,
+        trailCfg.style,
         activeToolNow,
         activeToolNow === 'highlighter' ? highlighterOpacity : penOpacity,
         activeInputTypeRef.current,
@@ -3358,30 +3466,46 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         customPen,
       );
 
-      // Visual-only Glow trail (300 ms fade, never saved, off in Performance mode)
-      if (activeTrailMode === 'glow' && activeTrailCheck.allowed) {
+      // Visual-only trails (Hairline, Comet, Glow, Dots — never saved, off in Performance mode)
+      if (
+        trailCfg.enabled &&
+        !isReferenceFeel &&
+        isVisualOnlyTrailStyle(trailCfg.style) &&
+        activeTrailCheck.allowed
+      ) {
         const gTime = performance.now();
         glowTrailRef.current.push({
           x: latestRawX,
           y: latestRawY,
           time: gTime,
-          width: penWidth,
+          width: activeToolNow === 'highlighter' ? highlighterWidth : penWidth,
         });
-        if (glowTrailRef.current.length > 64) {
-          glowTrailRef.current.splice(0, glowTrailRef.current.length - 64);
+        const maxKeep =
+          trailCfg.style === 'comet'
+            ? getTrailCometMaxCount(trailCfg.length)
+            : trailCfg.style === 'dots'
+              ? getTrailDotMaxCount(trailCfg.length)
+              : 64;
+        if (glowTrailRef.current.length > maxKeep) {
+          glowTrailRef.current.splice(0, glowTrailRef.current.length - maxKeep);
         }
+      } else {
+        glowTrailRef.current = [];
       }
 
-      // Natural trail: very short predicted tail (<= 20 ms) with sharp-turn, slowdown & overshoot guards
+      // Match-ink trail: short predicted tail scaled by trailLength with sharp-turn, slowdown & overshoot guards
       if (
-        activeTrailMode === 'natural' &&
+        trailCfg.enabled &&
+        !isReferenceFeel &&
+        trailCfg.style === 'match-ink' &&
         activeTrailCheck.allowed &&
         typeof nativeEvt.getPredictedEvents === 'function'
       ) {
+        const limits = getTrailPredictionLimits(trailCfg.length);
         const predicted = nativeEvt.getPredictedEvents();
         const predArr: Point2D[] = [];
         let suppress = false;
-        let maxDistPage = 24 / zoom;
+        let maxDistPage = (limits.maxDistPx * 0.7) / zoom;
 
         // Sharp curve (>28 deg) or slowdown (>40%) guard to prevent jump or overshoot
         if (buf.count >= 4) {
@@ -3398,7 +3522,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             const cosAngle = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (len1 * len2)));
             const angleDeg = (Math.acos(cosAngle) * 180) / Math.PI;
             const prevStep = len1 / 2;
-            maxDistPage = Math.min(MAX_PREDICTED_SCREEN_DIST_PX / zoom, Math.max(4 / zoom, len2 * 1.5));
+            maxDistPage = Math.min(limits.maxDistPx / zoom, Math.max(4 / zoom, len2 * 1.5));
             if (angleDeg > 28 || len2 < prevStep * 0.6) {
               suppress = true;
             }
@@ -3407,11 +3531,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
         if (!suppress && predicted.length > 0) {
           const maxHorizonMs = Math.min(
-            MAX_NATURAL_PREDICTION_MS,
+            limits.maxMs,
             Math.max(8, inkDiagnostics.getRecentAvgDelayMs()),
           );
           const baseTs = nativeEvt.timeStamp || 0;
-          for (let i = 0; i < Math.min(2, predicted.length); i += 1) {
+          for (let i = 0; i < Math.min(limits.maxCount, predicted.length); i += 1) {
             const pe = predicted[i];
             if (baseTs > 0 && pe.timeStamp > baseTs && pe.timeStamp - baseTs > maxHorizonMs) {
               break;
@@ -3685,13 +3809,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         liveCtx.clearRect(0, 0, live.width, live.height);
         liveCtx.restore();
       }
-      if (cancelled || effectivePerfMode || resolveEffectiveTrailMode(writingFeelRef.current) !== 'glow') {
-        glowTrailRef.current = [];
-      } else if (glowTrailRef.current.length > 1 && glowFadeRafRef.current === null) {
-        glowFadeRafRef.current = requestAnimationFrame(() => {
-          glowFadeRafRef.current = null;
-          drawLiveImmediate();
-        });
+      // Every trail clears cleanly on pen-up / cancel
+      glowTrailRef.current = [];
+      if (glowFadeRafRef.current !== null) {
+        cancelAnimationFrame(glowFadeRafRef.current);
+        glowFadeRafRef.current = null;
       }
 
       if (!cancelled && points.length > 0) {
@@ -3975,9 +4097,32 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           onPointerCancel={(e) => finishGesture(e, true)}
           onPointerLeave={() => {
             updateEraserCursor(null, null, false);
-            if (hoverPointRef.current !== null && gestureModeRef.current === 'none') {
+            predictedPointsRef.current = [];
+            glowTrailRef.current = [];
+            if (glowFadeRafRef.current !== null) {
+              cancelAnimationFrame(glowFadeRafRef.current);
+              glowFadeRafRef.current = null;
+            }
+            hoverPointRef.current = null;
+            if (gestureModeRef.current === 'none') {
+              lastLiveDirtyRectRef.current = null;
+              const live = liveCanvasRef.current;
+              if (live) {
+                const lctx = live.getContext('2d', { alpha: true });
+                if (lctx) {
+                  lctx.save();
+                  lctx.setTransform(1, 0, 0, 1, 0, 0);
+                  lctx.clearRect(0, 0, live.width, live.height);
+                  lctx.restore();
+                }
+              }
+            }
+          }}
+          onPointerOut={() => {
+            if (gestureModeRef.current === 'none') {
+              predictedPointsRef.current = [];
+              glowTrailRef.current = [];
               hoverPointRef.current = null;
-              scheduleLiveDraw();
             }
           }}
           onDoubleClick={handleDoubleClick}

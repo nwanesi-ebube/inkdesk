@@ -3,7 +3,18 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import type { PageViewport } from 'pdfjs-dist/types/src/display/page_viewport';
 import { MessageSquare, StickyNote, Trash2 } from 'lucide-react';
-import type { PdfAnnotation, Point2D } from '../../types/inkdesk';
+import type { PdfAnnotation, Point2D, WritingFeelConfig } from '../../types/inkdesk';
+import {
+  getLighterGlowColour,
+  getTrailCometMaxCount,
+  getTrailDotMaxCount,
+  getTrailFadeDurationMs,
+  getTrailHairlineLengthPx,
+  getTrailStyleEligibility,
+  isVisualOnlyTrailStyle,
+  resolveTrailColour,
+  resolveTrailConfig,
+} from '../ink/trailPolicy';
 import {
   annotationIntersectsPdfLasso,
   computePointsPdfBounds,
@@ -103,6 +114,8 @@ interface PdfPageSlotProps {
   onOpenComment: (ann: PdfAnnotation) => void;
   onOpenPageContextMenu?: (payload: PdfPageContextMenuPayload) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
+  writingFeel?: WritingFeelConfig;
+  performanceMode?: boolean;
 }
 
 function mergeLineRects(
@@ -159,11 +172,14 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
   onOpenComment,
   onOpenPageContextMenu,
   registerPageElement,
+  writingFeel,
+  performanceMode = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const annotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const trailPointsRef = useRef<Array<{ x: number; y: number; time: number; width: number }>>([]);
 
   const renderTaskRef = useRef<RenderTask | null>(null);
   const textLayerInstanceRef = useRef<pdfjsLib.TextLayer | null>(null);
@@ -472,6 +488,90 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
           const last = inter.pointsVp[inter.pointsVp.length - 1];
           ctx.lineTo(last.x, last.y);
           ctx.stroke();
+        }
+        // Optional visual-only trail when "Apply to" includes Reference annotations
+        if (writingFeel && writingFeel.preset !== 'reference') {
+          const cfg = resolveTrailConfig(writingFeel);
+          const check = getTrailStyleEligibility(
+            cfg.enabled,
+            cfg.style,
+            isHl ? 'highlighter' : 'ballpoint',
+            isHl ? 0.36 : 0.96,
+            'pen',
+            0,
+            Boolean(performanceMode || writingFeel.performanceMode),
+          );
+          if (
+            cfg.enabled &&
+            isVisualOnlyTrailStyle(cfg.style) &&
+            check.allowed &&
+            trailPointsRef.current.length > 1
+          ) {
+            const now = performance.now();
+            const fadeMs = getTrailFadeDurationMs(cfg.length);
+            const tCol = resolveTrailColour(writingFeel, toolColour);
+            const gPts = trailPointsRef.current.filter((pt) => now - pt.time < fadeMs);
+            trailPointsRef.current = gPts;
+            if (cfg.style === 'glow' && gPts.length > 1) {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.strokeStyle = getLighterGlowColour(tCol);
+              for (let i = 1; i < gPts.length; i += 1) {
+                const p0 = gPts[i - 1];
+                const p1 = gPts[i];
+                const life = Math.max(0, 1 - (now - p1.time) / fadeMs);
+                ctx.globalAlpha = life * life * 0.36;
+                ctx.lineWidth = Math.max(2, p1.width * (1.35 + life * 1.1));
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+            } else if (cfg.style === 'comet' && gPts.length > 1) {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.strokeStyle = tCol;
+              for (let i = 1; i < gPts.length; i += 1) {
+                const p0 = gPts[i - 1];
+                const p1 = gPts[i];
+                const life = Math.max(0, 1 - (now - p1.time) / fadeMs);
+                const tPos = i / Math.max(1, gPts.length - 1);
+                ctx.globalAlpha = life * tPos * 0.65;
+                ctx.lineWidth = Math.max(0.6, p1.width * (0.2 + 0.9 * tPos * life));
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+            } else if (cfg.style === 'dots' && gPts.length > 0) {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.fillStyle = tCol;
+              const startDot = Math.max(0, gPts.length - getTrailDotMaxCount(cfg.length));
+              for (let i = startDot; i < gPts.length; i += 1) {
+                const gp = gPts[i];
+                const life = Math.max(0, 1 - (now - gp.time) / fadeMs);
+                ctx.globalAlpha = life * 0.65;
+                ctx.beginPath();
+                ctx.arc(gp.x, gp.y, Math.max(1.1, gp.width * 0.48 * life), 0, Math.PI * 2);
+                ctx.fill();
+              }
+            } else if (cfg.style === 'hairline' && gPts.length >= 2) {
+              ctx.globalCompositeOperation = 'source-over';
+              const p0 = gPts[Math.max(0, gPts.length - 3)];
+              const p1 = gPts[gPts.length - 1];
+              const vx = p1.x - p0.x;
+              const vy = p1.y - p0.y;
+              const vlen = Math.hypot(vx, vy);
+              if (vlen > 0.5) {
+                const leadPx = getTrailHairlineLengthPx(cfg.length);
+                ctx.strokeStyle = tCol;
+                ctx.globalAlpha = 0.5;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p1.x + (vx / vlen) * leadPx, p1.y + (vy / vlen) * leadPx);
+                ctx.stroke();
+              }
+            }
+          }
         }
         ctx.restore();
       } else if (inter.mode === 'shape') {
@@ -1114,6 +1214,28 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
       if (!last || Math.hypot(vp.x - last.x, vp.y - last.y) >= 1.5) {
         inter.pointsVp.push({ x: vp.x, y: vp.y, pressure });
         inter.pointsPdf.push({ x: px, y: py, pressure });
+        if (writingFeel && writingFeel.preset !== 'reference') {
+          const cfg = resolveTrailConfig(writingFeel);
+          if (cfg.enabled && isVisualOnlyTrailStyle(cfg.style)) {
+            const maxKeep =
+              cfg.style === 'comet'
+                ? getTrailCometMaxCount(cfg.length)
+                : cfg.style === 'dots'
+                  ? getTrailDotMaxCount(cfg.length)
+                  : 64;
+            const w = Math.max(
+              1.2,
+              (activeTool === 'freehand-highlighter' ? Math.max(10, strokeWidth * 4) : strokeWidth) *
+                zoom,
+            );
+            trailPointsRef.current.push({ x: vp.x, y: vp.y, time: performance.now(), width: w });
+            if (trailPointsRef.current.length > maxKeep) {
+              trailPointsRef.current.splice(0, trailPointsRef.current.length - maxKeep);
+            }
+          } else {
+            trailPointsRef.current = [];
+          }
+        }
         inter.moved = true;
         redrawAnnotations();
       }
@@ -1158,6 +1280,7 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
     if (!inter || !viewportState) return;
     e.stopPropagation();
     interactionRef.current = null;
+    trailPointsRef.current = [];
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -1339,6 +1462,9 @@ export const PdfPageSlot: React.FC<PdfPageSlotProps> = ({
             onPointerMove={handleOverlayPointerMove}
             onPointerUp={handleOverlayPointerUp}
             onPointerCancel={handleOverlayPointerUp}
+            onPointerLeave={() => {
+              trailPointsRef.current = [];
+            }}
             style={{
               zIndex: isCanvasOverlayInteractive ? 4 : 2,
               pointerEvents: isCanvasOverlayInteractive ? 'auto' : 'none',

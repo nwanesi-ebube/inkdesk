@@ -5162,6 +5162,37 @@ export const InkdeskWorkspace: React.FC = () => {
               items: toolEntries,
             },
             {
+              type: 'action',
+              id: 'canvas-trail-toggle',
+              label: 'Trail line',
+              role: 'menuitemcheckbox',
+              checked: Boolean(settings.writingFeel?.trailEnabled),
+              keepOpen: true,
+              onSelect: () => {
+                const prev = settings.writingFeel ?? DEFAULT_WRITING_FEEL;
+                const nextEnabled = !prev.trailEnabled;
+                const nextStyle = prev.trailStyle ?? DEFAULT_WRITING_FEEL.trailStyle;
+                updateSettings({
+                  writingFeel: {
+                    ...DEFAULT_WRITING_FEEL,
+                    ...prev,
+                    preset: 'custom',
+                    trailEnabled: nextEnabled,
+                    trailStyle: nextStyle,
+                    trailMode: nextEnabled
+                      ? nextStyle === 'os-sync'
+                        ? 'os-sync'
+                        : nextStyle === 'match-ink'
+                          ? 'natural'
+                          : 'glow'
+                      : 'off',
+                    prediction: nextEnabled && nextStyle === 'match-ink' ? 'light' : 'off',
+                    delegatedInkTrail: nextEnabled && nextStyle === 'os-sync',
+                  },
+                });
+              },
+            },
+            {
               type: 'submenu',
               id: 'canvas-paper-sub',
               label: 'Paper background',
@@ -8312,6 +8343,8 @@ export const InkdeskWorkspace: React.FC = () => {
                   splitLayout.referenceVisibleGroups ?? createDefaultReferenceVisibleGroups()
                 }
                 pageLayout={splitLayout.referencePageLayout ?? 'continuous'}
+                writingFeel={settings.referenceWritingFeel ?? DEFAULT_WRITING_FEEL}
+                performanceMode={Boolean(settings.performanceMode)}
                 onSelectTab={(tabId) => updateSettings({ activeReferenceTabId: tabId })}
                 onCloseTab={handleCloseReferenceTab}
                 onCloseOtherTabs={handleCloseOtherReferenceTabs}
@@ -9078,6 +9111,30 @@ export const InkdeskWorkspace: React.FC = () => {
             if (idx >= 0 && idx < activePages.length - 1) selectPage(activePages[idx + 1].id);
           }}
           onAddBoardPage={handleAddPageAfterActive}
+          trailEnabled={Boolean(settings.writingFeel?.trailEnabled)}
+          onToggleTrail={() => {
+            const prev = settings.writingFeel ?? DEFAULT_WRITING_FEEL;
+            const nextEnabled = !prev.trailEnabled;
+            const nextStyle = prev.trailStyle ?? DEFAULT_WRITING_FEEL.trailStyle;
+            updateSettings({
+              writingFeel: {
+                ...DEFAULT_WRITING_FEEL,
+                ...prev,
+                preset: 'custom',
+                trailEnabled: nextEnabled,
+                trailStyle: nextStyle,
+                trailMode: nextEnabled
+                  ? nextStyle === 'os-sync'
+                    ? 'os-sync'
+                    : nextStyle === 'match-ink'
+                      ? 'natural'
+                      : 'glow'
+                  : 'off',
+                prediction: nextEnabled && nextStyle === 'match-ink' ? 'light' : 'off',
+                delegatedInkTrail: nextEnabled && nextStyle === 'os-sync',
+              },
+            });
+          }}
           onRequestClearPage={() => setClearTargetPage(activePage)}
         />
       )}
